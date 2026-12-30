@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useLayoutEffect, useState } from 'react'
 import { mensajeErrorEstacion } from '../shared/ipc-seguro.js'
 import { alRecibirAccion } from './acciones.js'
 
@@ -27,7 +27,8 @@ export function useAvisoDeBarra() {
     setActual({ texto: `${contexto}: ${mensaje}`, error: true })
   }, [])
 
-  useEffect(() => {
+  // Al pintarlo y no después: un clic inmediato también lo retira.
+  useLayoutEffect(() => {
     if (actual === null) return
     // Si la misma acción que lo retira ya trajo otro, ese se queda.
     const quitar = () => setActual((ahora) => (ahora === actual ? null : ahora))
