@@ -1884,7 +1884,8 @@ test('attach en plena avalancha no pierde ni un byte entre snapshot y stream', a
           .join('')
         const todo = attached.snapshot + stream
         for (let i = 1; i <= 300; i++) {
-          if (!todo.includes(`linea-${i}`)) return `falta linea-${i}`
+          // Con lo recibido: sin nada es un shell que aún no arranca; con un hueco, una pérdida.
+          if (!todo.includes(`linea-${i}`)) return `falta linea-${i} en ${JSON.stringify(todo.slice(-300))}`
         }
         return 'completo'
       },

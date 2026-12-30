@@ -113,7 +113,10 @@ describe('App: estados integrados de producto', () => {
     station.api.chatCreate.mockResolvedValue(created)
     await mount()
 
-    expect(screen.getByRole('combobox', { name: 'Runtime del agente' })).toHaveValue('claude-agent-sdk')
+    // `mount` solo espera a que se pregunte por los runtimes, no a que se pinte la respuesta.
+    await waitFor(() =>
+      expect(screen.getByRole('combobox', { name: 'Runtime del agente' })).toHaveValue('claude-agent-sdk'),
+    )
     expect(screen.getByRole('option', { name: 'managed-safe' })).toBeEnabled()
     expect(screen.getByText(/worktree aislado/)).toBeInTheDocument()
     expect(screen.getByRole('textbox')).toHaveFocus()
@@ -121,6 +124,8 @@ describe('App: estados integrados de producto', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Elegir proyecto…' }))
     await waitFor(() => expect(screen.getByTitle('/tmp/nuevo-proyecto')).toBeInTheDocument())
     fireEvent.change(screen.getByRole('textbox'), { target: { value: '  Revisa el proyecto  ' } })
+    // Hasta que se inspecciona el proyecto recién elegido no se puede enviar.
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Enviar' })).toBeEnabled())
     fireEvent.click(screen.getByRole('button', { name: 'Enviar' }))
 
     await waitFor(() =>

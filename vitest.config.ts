@@ -14,6 +14,7 @@ export default defineConfig({
     // Las pruebas que abren PTYs esperan a un shell de login real.
     testTimeout: 15_000,
     hookTimeout: 15_000,
+    setupFiles: ['./apps/estacion/test/preparar.ts'],
     coverage: {
       provider: 'v8',
       reporter: ['text', 'json-summary', 'lcov'],

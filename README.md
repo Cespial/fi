@@ -6,7 +6,7 @@ Una terminal para trabajar con agentes. Pequeña, en blanco y negro, para macOS.
 
 [English](README.en.md) · [guía](docs/GUIA.md) · [ruta](docs/RUTA.md) · estado: experimental (0.0.1)
 
-![Tres paneles en fi](docs/img/paneles.png)
+![Tres paneles: código, servidor y un bucle que falla y luego pasa](docs/img/paneles.png)
 
 En reposo solo se ve la terminal y un pie de una línea. Todo lo demás sale en una franja abajo cuando lo pides,
 y desaparece.

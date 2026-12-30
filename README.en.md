@@ -6,7 +6,7 @@ A terminal for working with agents. Small, black and white, for macOS.
 
 [Español](README.md) · status: experimental (0.0.1) · the interface and the guide are in Spanish
 
-![Three panes in fi](docs/img/paneles.png)
+![Three panes: code, a server, and a loop that fails and then passes](docs/img/paneles.png)
 
 At rest you only see the terminal and a one-line footer. Everything else comes up in a strip at the bottom when
 you ask for it, and goes away.
