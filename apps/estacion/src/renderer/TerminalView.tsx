@@ -492,13 +492,24 @@ export function TerminalView({
   }, [visible, conFoco, sessionId])
 
   useEffect(() => {
-    return window.estacion.onStatus((status) => {
+    // El daemon que contesta puede no ser el que se cayó: hasta su primera lista no se sabe si tiene esta terminal.
+    let porReenganchar = false
+    const offStatus = window.estacion.onStatus((status) => {
       const term = termRef.current
       // Sin bloque, el cursor dice que lo que se teclee no llega a ninguna parte.
       if (term) term.options.cursorStyle = status === 'connected' ? 'block' : 'underline'
-      if (status !== 'connected' || !attachedRef.current) return
-      if (term) window.estacion.attach(sessionId, term.cols, term.rows)
+      porReenganchar = status === 'connected' && attachedRef.current
     })
+    const offSessions = window.estacion.onSessions((sesiones) => {
+      if (!porReenganchar) return
+      porReenganchar = false
+      const term = termRef.current
+      if (term && sesiones.some(({ id }) => id === sessionId)) window.estacion.attach(sessionId, term.cols, term.rows)
+    })
+    return () => {
+      offStatus()
+      offSessions()
+    }
   }, [sessionId])
 
   useEffect(() => {

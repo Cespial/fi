@@ -189,6 +189,7 @@ function createStation() {
     onAttached: subscribe('attached'),
     onPtyResync: subscribe('pty-resync'),
     onStatus: subscribe('status'),
+    onSessions: subscribe('sessions'),
     onAccessibilitySupportChanged: subscribe('accessibility'),
     onMenu: subscribe('menu'),
   }
@@ -264,6 +265,7 @@ describe('TerminalView: lifecycle y frontera PTY', () => {
     station.emit('pty-resync', 'bbbbbbbbbbbbbbbb', 'otro')
     station.emit('pty-resync', SESSION_ID, 'cola vencida')
     station.emit('status', 'connected')
+    station.emit('sessions', [{ id: SESSION_ID }])
     expect(station.api.attach).toHaveBeenCalledTimes(3)
     station.emit('status', 'disconnected')
     expect(station.api.attach).toHaveBeenCalledTimes(3)
@@ -606,6 +608,23 @@ describe('TerminalView: lifecycle y frontera PTY', () => {
       expect(arrastrar('drop', [archivo('a')]).evitado).toBe(true)
       expect(term.paste).toHaveBeenCalledOnce()
     })
+  })
+
+  it('al reconectar solo se reengancha si el daemon que contesta tiene esa terminal', () => {
+    render(<TerminalView sessionId={SESSION_ID} visible fontSize={13} fontFamily="Menlo" copiarAlSeleccionar />)
+    expect(station.api.attach).toHaveBeenCalledOnce()
+    // Uno nuevo (se actualizó fi): su lista llega vacía y pedírsela sería un error en la barra.
+    station.emit('status', 'disconnected')
+    station.emit('status', 'connected')
+    expect(station.api.attach).toHaveBeenCalledOnce()
+    station.emit('sessions', [])
+    station.emit('sessions', [{ id: SESSION_ID }])
+    expect(station.api.attach).toHaveBeenCalledOnce()
+    // El mismo de antes: se reengancha una sola vez, no con cada lista.
+    station.emit('status', 'connected')
+    station.emit('sessions', [{ id: SESSION_ID }])
+    station.emit('sessions', [{ id: SESSION_ID }])
+    expect(station.api.attach).toHaveBeenCalledTimes(2)
   })
 
   it('el cursor pierde el bloque mientras no hay daemon', () => {

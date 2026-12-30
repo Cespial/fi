@@ -12,6 +12,12 @@ export interface PtyOptions {
 // byte/comando todavía en drain convierta un paste válido en cierre de sesión.
 export const DEFAULT_MAX_PENDING_PTY_INPUT_BYTES = 2 * 1024 * 1024
 
+/**
+ * Lo más que se guarda sin leer de lo que el terminal contesta solo. Da de sobra
+ * para la paleta de 256 colores entera; más es un `cat` de un archivo con consultas.
+ */
+const MAX_RESPUESTAS_PENDIENTES = 16 * 1024
+
 export class PtyWriteQueueCompatibilityError extends Error {
   readonly code = 'PTY_WRITE_QUEUE_INCOMPATIBLE' as const
 
@@ -70,6 +76,8 @@ export class PtyHost {
   #pty: pty.IPty
   #alive = true
   #maxPendingInputBytes: number
+  /** Bytes de respuestas escritos desde la última vez que la cola estuvo vacía. */
+  #respuestas = 0
 
   constructor(options: PtyOptions) {
     const maxPendingInputBytes = options.maxPendingInputBytes ?? DEFAULT_MAX_PENDING_PTY_INPUT_BYTES
@@ -163,6 +171,16 @@ export class PtyHost {
       throw new PtyWriteQueueOverloadedError(pendingBytes, incomingBytes, this.#maxPendingInputBytes)
     }
     this.#pty.write(payload)
+  }
+
+  /** Una respuesta del terminal, que nadie tecleó: si no cabe se descarta, sin cerrar la PTY como hace `write`. */
+  responder(data: string | Uint8Array): void {
+    const pendientes = this.pendingInputBytes()
+    if (pendientes === 0) this.#respuestas = 0
+    const bytes = Buffer.byteLength(data)
+    if (this.#respuestas + bytes > MAX_RESPUESTAS_PENDIENTES || pendientes + bytes > this.#maxPendingInputBytes) return
+    this.#respuestas += bytes
+    this.write(data)
   }
 
   pendingInputBytes(): number {

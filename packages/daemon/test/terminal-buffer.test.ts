@@ -221,6 +221,23 @@ test('contesta la detección de OSC 7501 en orden con las demás consultas, y la
   buffer.dispose()
 })
 
+test('la detección de OSC 7501 se contesta como mucho una vez por segundo', async () => {
+  vi.useFakeTimers({ toFake: ['performance'] })
+  const buffer = new TerminalBuffer(80, 24)
+  const respuesta = vi.fn()
+  buffer.onResponse(respuesta)
+  const preguntar = () => new Promise<void>((resolve) => buffer.write('\x1b]7501;?\x07'.repeat(1_000), resolve))
+  await preguntar()
+  vi.advanceTimersByTime(999)
+  await preguntar()
+  expect(respuesta).toHaveBeenCalledTimes(1)
+  vi.advanceTimersByTime(1)
+  await preguntar()
+  expect(respuesta).toHaveBeenCalledTimes(2)
+  buffer.dispose()
+  vi.useRealTimers()
+})
+
 describe('scrollback', () => {
   it('conserva LINEAS_DE_SCROLLBACK líneas en el snapshot', async () => {
     const buffer = new TerminalBuffer(80, 24)

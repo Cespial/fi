@@ -151,15 +151,22 @@ test('el presupuesto mide backlog pendiente, no bytes acumulados de por vida', a
   bounded.disposeAll()
 })
 
-test('las respuestas headless DSR atraviesan el mismo presupuesto y no tumban el daemon', async () => {
+test('miles de consultas DSR sin nadie que lea las respuestas no matan la sesión ni el daemon', async () => {
   const bounded = new SessionManager({}, 2, 64, 512)
-  const session = bounded.create(options({ command: `printf '\\033[6n%.0s' {1..5000}; exec sleep 30` }))
-
-  await vi.waitFor(() => expect(session.info().alive).toBe(false), { timeout: 10_000 })
-  // La sesión queda como historial terminado; el manager y el proceso siguen
-  // utilizables y pueden crear otra PTY después del cierre fail-closed.
-  expect(() => bounded.create(options())).not.toThrow()
-  bounded.disposeAll()
+  try {
+    const session = bounded.create(
+      options({ command: `printf '\\033[6n%.0s' {1..5000}; echo fin-$((40 + 2)); exec cat` }),
+    )
+    let salida = ''
+    session.onOutput((datos) => (salida += datos))
+    await vi.waitFor(() => expect(salida).toContain('fin-42'), { timeout: 10_000 })
+    // Las respuestas que no caben se descartan; lo que se teclea después llega.
+    session.write('sigo-viva\r')
+    await vi.waitFor(() => expect(salida).toContain('sigo-viva'), { timeout: 10_000 })
+    expect(session.info().alive).toBe(true)
+  } finally {
+    bounded.disposeAll()
+  }
 })
 
 test('avisa del cambio cuando una sesión muere', async () => {
