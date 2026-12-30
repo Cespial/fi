@@ -549,7 +549,7 @@ test('informe de arranque: ⌘P se lo da al agente una vez; con ⌥↵ y en la s
           id: 'app',
           nombre: 'App',
           carpeta: '~/app',
-          arranque: 'Mira también el runner.',
+          arranque: 'Mira también el despliegue.',
           procesos: [{ id: 'agente', nombre: 'agente', agente: 'falso' }],
         },
       ],
@@ -566,7 +566,7 @@ test('informe de arranque: ⌘P se lo da al agente una vez; con ⌥↵ y en la s
       .map((argumentos) => argumentos.filter((uno, i) => uno !== '--settings' && argumentos[i - 1] !== '--settings'))
   }
   const encargo =
-    ` --lee app.md en ${projectRoot}/app:\n'uno' "dos" $(touch X) \`touch X\`\n\n` + 'Mira también el runner.'
+    ` --lee app.md en ${projectRoot}/app:\n'uno' "dos" $(touch X) \`touch X\`\n\n` + 'Mira también el despliegue.'
   try {
     const falso = join(projectRoot, 'falso')
     await writeFile(
@@ -583,7 +583,7 @@ test('informe de arranque: ⌘P se lo da al agente una vez; con ⌥↵ y en la s
     await expect(filas(page)).toHaveCount(2)
     await expect(pantalla(page)).toContainText('agente listo')
     expect(await llamadas()).toEqual([[encargo]])
-    await expect(pantalla(page)).not.toContainText('runner')
+    await expect(pantalla(page)).not.toContainText('despliegue')
 
     // Abierto, ↵ solo lo enfoca.
     await enProyecto(estacion, /^agente/)
