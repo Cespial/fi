@@ -16,8 +16,9 @@ concurrency:
 jobs:
   quality:
     name: Quality and supply chain
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    # fi es solo para macOS: las pruebas usan zsh, PTY y rutas de sistema de macOS.
+    runs-on: macos-15
+    timeout-minutes: 40
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
