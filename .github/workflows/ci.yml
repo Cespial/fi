@@ -9,6 +9,10 @@ on:
 permissions:
   contents: read
 
+env:
+  # El usuario de estas máquinas trae bash; el de un Mac, zsh.
+  SHELL: /bin/zsh
+
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
