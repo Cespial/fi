@@ -1,0 +1,125 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    name: Quality and supply chain
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Use pinned Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22.22.0
+          cache: npm
+
+      - name: Install from lockfile
+        run: npm ci
+
+      - name: Generated protocol schemas are current
+        run: npm run protocol:schema:check
+
+      - name: Formatting
+        run: npm run format:check
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Tests and coverage
+        run: npm run coverage
+
+      - name: Diff coverage
+        env:
+          ESTACION_DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: npm run coverage:diff
+
+      - name: Production build
+        run: npm run build
+
+      - name: Dependency audit (what ships)
+        run: npm audit --omit=dev --audit-level=high
+
+      # `tar` 7 llega por electron-builder y aún no tiene versión corregida compatible: se ve, no bloquea.
+      - name: Dependency audit (tooling)
+        continue-on-error: true
+        run: npm run audit
+
+      - name: Generate CycloneDX SBOM
+        run: npm run sbom
+
+      - name: Upload coverage and SBOM
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: quality-evidence
+          path: |
+            dist/coverage/
+            dist/sbom.cdx.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  package-macos-arm64:
+    name: macOS arm64 package smoke
+    needs: quality
+    # El artefacto mantiene macOS 14 como deployment target; la imagen 14 de
+    # Actions está deprecada y sufre brownouts, por eso el builder usa arm64 15.
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - name: Require Apple Silicon
+        run: test "$(uname -m)" = arm64
+
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Use pinned Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22.22.0
+          cache: npm
+
+      - name: Install from lockfile
+        run: npm ci
+
+      - name: Electron end-to-end security smoke
+        run: npm run test:e2e:electron
+
+      - name: Build unsigned unpacked app
+        run: npm run package:dir
+
+      - name: Inspect packaged files and architectures
+        run: npm run package:inspect
+
+      - name: Smoke packaged daemon and PTY
+        run: npm run package:smoke
+
+      - name: Archive app preserving macOS metadata
+        run: npm run package:archive
+
+      - name: Upload unsigned app
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: estacion-macos-arm64-unsigned
+          path: dist/fi-macos-arm64-unsigned.zip
+          if-no-files-found: error
+          retention-days: 7

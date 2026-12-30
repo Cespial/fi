@@ -1,0 +1,406 @@
+.sidebar {
+  position: relative;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--fondo);
+  border-right: 1px solid var(--borde);
+  padding: 0 0 var(--e-2);
+  display: flex;
+  flex-direction: column;
+  font-size: var(--t-11);
+  line-height: var(--l-11);
+}
+/* El contenido no se encoge con la columna al ocultarla: se descubre. */
+.sidebar > :not(.sidebar-resize) {
+  min-width: calc(var(--ancho-sidebar) - 1px);
+}
+.sidebar > .privacidad-legacy {
+  min-width: calc(var(--ancho-sidebar) - 1px - 2 * var(--e-2));
+}
+/* A 0px de ancho el borde seguiría pintando una línea junto a la terminal. */
+.layout.sidebar-oculta .sidebar {
+  border-right-width: 0;
+}
+
+.sidebar-resize {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 8px;
+  cursor: col-resize;
+  z-index: 2;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+.sidebar-resize:focus-visible {
+  outline-offset: -2px;
+}
+.sidebar-resize::after {
+  content: '';
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: 1px;
+  background: transparent;
+  transition: background-color var(--dur-1) var(--curva-estandar);
+}
+.sidebar-resize:hover::after,
+.layout.arrastrando-ancho .sidebar-resize::after,
+.sidebar-resize:focus-visible::after {
+  background: var(--tenue);
+}
+
+/* Bajo los semáforos: arrastra la ventana, como el header de Warp. */
+.arrastre {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: flex-end;
+  height: var(--alto-cabecera);
+  padding: 0 var(--e-2);
+  -webkit-app-region: drag;
+}
+/* -webkit-app-region: no-drag es obligatorio: sin él, el botón queda dentro
+   de una zona de arrastre y el clic mueve la ventana en vez de disparar. */
+.btn-sidebar {
+  -webkit-app-region: no-drag;
+}
+
+/* --- Acciones --- */
+.accion-lateral {
+  display: flex;
+  align-items: center;
+  gap: var(--e-2);
+  height: var(--alto-fila);
+  padding: 0 var(--e-4);
+  border: 0;
+  background: transparent;
+  color: var(--tenue);
+  font: inherit;
+  text-align: left;
+  cursor: default;
+}
+.accion-lateral > span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.accion-lateral:hover {
+  color: var(--texto);
+}
+.accion-lateral:focus-visible,
+.seccion-toggle:focus-visible,
+.sesion-seleccionar:focus-visible {
+  outline-offset: -2px;
+}
+
+/* --- Secciones --- */
+.sidebar-seccion {
+  display: flex;
+  flex: 0 1 auto;
+  min-height: 0;
+  flex-direction: column;
+}
+/* La primera fila, a la altura de la primera de la terminal. */
+.sidebar-seccion-terminales {
+  margin-top: calc(var(--e-1) - var(--media-fila));
+}
+/* Con chats debajo, las terminales no les quitan más de la mitad. */
+.sidebar-seccion-terminales:has(+ .sidebar-seccion) {
+  flex-shrink: 0;
+  max-height: 50%;
+  padding-bottom: var(--e-2);
+}
+.seccion-cabecera {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  height: 24px;
+  padding: 0 var(--e-3);
+  color: var(--tenue);
+  font-size: var(--t-11);
+  line-height: var(--l-11);
+}
+.seccion-toggle {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--e-1);
+  border: 0;
+  background: transparent;
+  color: inherit;
+  padding: 0 var(--e-1);
+  font: inherit;
+  cursor: default;
+}
+.seccion-toggle:hover {
+  color: var(--texto);
+}
+.chevron-seccion {
+  transition: transform var(--dur-1) var(--curva-estandar);
+}
+.seccion-toggle[aria-expanded='false'] .chevron-seccion {
+  transform: rotate(-90deg);
+}
+.contador {
+  font-weight: var(--peso-normal);
+  font-variant-numeric: tabular-nums;
+}
+.cabecera-acciones {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--e-2);
+}
+.selector-orden,
+.atajo-aprobaciones {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  padding: 0 var(--e-1);
+  font: inherit;
+  cursor: default;
+}
+.atajo-aprobaciones {
+  color: var(--texto);
+  font-variant-numeric: tabular-nums;
+}
+.selector-orden:hover,
+.atajo-aprobaciones:hover {
+  color: var(--texto);
+}
+
+/* --- Listas y filas --- */
+.lista {
+  flex: 1;
+  overflow-y: auto;
+  min-height: 0;
+}
+.lista[hidden] {
+  display: none;
+}
+.sidebar-vacio {
+  margin: 0;
+  padding: var(--media-fila) var(--e-4);
+  color: var(--tenue);
+  font-size: var(--t-11);
+  line-height: var(--l-11);
+}
+.grupo {
+  margin: 0;
+  /* A la altura del icono de las filas (8 de margen + 8 de relleno). */
+  padding: var(--e-2) var(--e-4) var(--e-05);
+  overflow: hidden;
+  color: var(--tenue);
+  font-size: var(--t-11);
+  font-weight: var(--peso-normal);
+  line-height: var(--l-11);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sesion {
+  --indice: 0;
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: var(--alto-fila);
+  color: var(--texto);
+  cursor: default;
+}
+.sesion.activa .nombre {
+  font-weight: var(--peso-fuerte);
+}
+/* La lista entra escalonada al mostrar la barra o abrir la sección. */
+.layout:not(.sidebar-oculta) .sesion {
+  animation: fila-entra var(--dur-2) var(--curva-salida) calc(var(--indice) * var(--escalon)) backwards;
+}
+@keyframes fila-entra {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+.sesion-seleccionar {
+  display: flex;
+  align-items: center;
+  gap: var(--e-2);
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0 var(--e-4);
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: default;
+  font: inherit;
+  text-align: left;
+}
+.icono-fila {
+  position: relative;
+  flex: none;
+  color: var(--tenue);
+}
+/* Solo se pinta cuando pide o hace algo; en espera, la fila calla. */
+.punto {
+  display: none;
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+.punto.estado-working {
+  display: block;
+  background: var(--texto);
+  animation: latido var(--dur-latido) ease-in-out infinite;
+}
+.punto.estado-needs-approval {
+  display: block;
+  background: var(--texto);
+}
+@keyframes latido {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+.lineas {
+  display: flex;
+  align-items: baseline;
+  gap: 1ch;
+  min-width: 0;
+  flex: 1;
+  /* La ruta que no cabe con holgura baja a una segunda línea que no se ve: un
+     hueco de pocos píxeles enseñaba un trozo suelto de la primera letra. */
+  flex-wrap: wrap;
+  height: var(--l-11);
+  overflow: hidden;
+}
+.nombre {
+  flex: 0 1 auto;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Lo que está a la vista en algún panel, en `--texto`; el resto se queda atrás. */
+.sesion[data-terminal-id]:not(.activa, .visible, :hover) .nombre {
+  color: var(--tenue);
+}
+.sesion.muerta .nombre {
+  color: var(--tenue);
+}
+/* La ruta ocupa lo que sobra y el nombre se corta el último. */
+.ruta {
+  flex: 1 1 var(--e-12);
+  min-width: 0;
+  overflow: hidden;
+  color: var(--tenue);
+  font-size: var(--t-11);
+  line-height: var(--l-11);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sesion[data-terminal-id] .ruta::before {
+  content: '· ';
+}
+.tiempo {
+  flex: none;
+  color: var(--tenue);
+  font-size: var(--t-11);
+  font-variant-numeric: tabular-nums;
+  line-height: var(--l-11);
+  white-space: nowrap;
+}
+.tiempo.principal {
+  color: var(--texto);
+}
+
+/* La hora cede su sitio al botón de cerrar. */
+.cerrar {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  opacity: 0;
+}
+.sesion:hover .cerrar,
+.sesion:focus-within .cerrar {
+  opacity: 1;
+}
+.sesion[data-chat-id]:hover .sesion-seleccionar,
+.sesion[data-chat-id]:focus-within .sesion-seleccionar {
+  padding-right: var(--e-8);
+}
+.sesion[data-chat-id]:hover .tiempo,
+.sesion[data-chat-id]:focus-within .tiempo {
+  display: none;
+}
+.renombre {
+  flex: 1;
+  min-width: 0;
+  margin: 0 var(--e-4);
+  padding: 0;
+  border: 0;
+  border-bottom: 1px solid var(--borde-fuerte);
+  background: transparent;
+  color: var(--texto);
+  font: inherit;
+  /* La línea y el cursor ya dicen dónde se escribe. */
+  outline: none;
+}
+
+/* --- Datos legacy --- */
+.privacidad-legacy {
+  flex: none;
+  display: grid;
+  gap: var(--e-1);
+  margin: auto var(--e-2) 0;
+  color: var(--tenue);
+  padding: var(--e-2) var(--e-3);
+  font-size: var(--t-11);
+  line-height: var(--l-11);
+}
+.privacidad-legacy strong {
+  color: var(--texto);
+}
+.privacidad-legacy button {
+  justify-self: start;
+  margin-top: var(--e-1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .layout .sesion,
+  .punto.estado-working {
+    animation: none;
+  }
+}
+
+@media (max-width: 640px) {
+  .sidebar {
+    position: absolute;
+    inset: 0 auto 0 0;
+    z-index: 10;
+    width: min(var(--ancho-sidebar), calc(100vw - 44px));
+    max-width: 100%;
+    background: var(--fondo);
+    transition: transform var(--dur-3) var(--curva-salida);
+  }
+  .sidebar > :not(.sidebar-resize),
+  .sidebar > .privacidad-legacy {
+    min-width: 0;
+  }
+  .layout.sidebar-oculta .sidebar {
+    visibility: hidden;
+    transform: translateX(-100%);
+  }
+  .sidebar-resize {
+    display: none;
+  }
+}

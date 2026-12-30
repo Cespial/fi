@@ -1,0 +1,168 @@
+/* fi · tokens. Única fuente de color, tipografía, espaciado y movimiento. */
+:root {
+  color-scheme: dark;
+
+  /* — Interfaz: fi es en blanco y negro, con un solo fondo y dos tonos de texto — */
+  --fondo: #000000;
+  --texto: #ededed; /* lo que se elige, lo que escribe el usuario y lo que lo necesita */
+  --tenue: #a1a1a1; /* lo demás, y el anillo de foco */
+  --borde: #2e2e2e; /* divisores */
+  --borde-fuerte: #454545; /* las reglas de la franja inferior y los campos */
+  --velo: rgba(0, 0, 0, 0.55); /* ::backdrop del diálogo de cambios */
+
+  --opacidad-sin-foco: 0.55; /* panel sin foco: su texto principal sigue en AA */
+
+  /* — Terminal (xterm lee estas variables, §2) — */
+  --term-fondo: #000000;
+  --term-texto: #ededed;
+  --term-cursor: #6b6b6b;
+  --term-cursor-texto: #ffffff;
+  --term-seleccion-fondo: #ededed;
+  --term-seleccion-texto: #000000;
+  /* Los colores que piden los programas con `"color": true`. En grises, al final del archivo. */
+  --ansi-negro: #1a1a1a;
+  --ansi-rojo: #ec6a70;
+  --ansi-verde: #4cb782;
+  --ansi-amarillo: #d9a441;
+  --ansi-azul: #6090f0;
+  --ansi-magenta: #c08bd6;
+  --ansi-cian: #4fb3c0;
+  --ansi-blanco: #c9c9c9;
+  --ansi-negro-brillante: #8a8a8a;
+  --ansi-rojo-brillante: #f59397;
+  --ansi-verde-brillante: #78d3a4;
+  --ansi-amarillo-brillante: #e9c26e;
+  --ansi-azul-brillante: #8fb1f8;
+  --ansi-magenta-brillante: #d6ace8;
+  --ansi-cian-brillante: #82d2dc;
+  --ansi-blanco-brillante: #ededed;
+  --busqueda-coincidencia: rgba(255, 255, 255, 0.18);
+  --busqueda-coincidencia-borde: #8a8a8a;
+  --busqueda-activa: rgba(255, 255, 255, 0.35);
+  --busqueda-activa-borde: #ffffff;
+  --barra-scroll: rgba(255, 255, 255, 0.16);
+  --barra-scroll-hover: rgba(255, 255, 255, 0.28);
+
+  /* — Tipografía — */
+  --fuente-mono: 'Geist Mono', 'JetBrains Mono', ui-monospace, Menlo, monospace;
+  --fuente-fi: ui-monospace, Menlo, monospace; /* la φ: Geist Mono no la trae y la de JetBrains Mono se lee como ψ */
+  --t-11: 11px;
+  --l-11: 14px; /* todo: terminal, barra, paleta y listas. La fila de la terminal mide lo mismo */
+  --t-12: 12px;
+  --t-13: 13px;
+  --t-14: 14px;
+  --l-14: 20px; /* solo el chat propio, oculto */
+  --t-16: 16px;
+  --t-20: 20px;
+  --l-20: 28px; /* título del borrador de chat */
+  --peso-normal: 400;
+  --peso-fuerte: 600; /* títulos de diálogo y la negrita de la terminal */
+  --tracking-titulo: -0.5px; /* solo en --t-20 */
+
+  /* — Espaciado: escala de 4px — */
+  --e-05: 2px;
+  --e-1: 4px;
+  --e-2: 8px;
+  --e-3: 12px;
+  --e-4: 16px;
+  --e-5: 20px;
+  --e-6: 24px;
+  --e-8: 32px;
+  --e-12: 48px;
+
+  /* — Medidas de cromo — */
+  --alto-cabecera: 36px;
+  --alto-barra-estado: 28px;
+  --media-fila: 7px; /* aire sobre y bajo una regla: juntos, una fila */
+  --alto-fila: 28px;
+  --alto-control: 28px;
+  --alto-minimo: 24px; /* objetivo mínimo de puntero (WCAG 2.5.8) */
+
+  /* — Movimiento — */
+  --dur-1: 120ms; /* hover, foco, presión */
+  --dur-2: 160ms; /* aparición de fila, etiqueta, aviso */
+  --dur-3: 200ms; /* paleta, diálogo, sidebar */
+  --dur-progreso: 1200ms; /* bucle de .fi-progreso */
+  --dur-latido: 1400ms; /* bucle del punto de agente trabajando */
+  --curva-salida: cubic-bezier(0.23, 1, 0.32, 1); /* todo lo que entra */
+  --curva-entrada: cubic-bezier(0.4, 0, 1, 1); /* todo lo que sale */
+  --curva-estandar: cubic-bezier(0.4, 0, 0.2, 1); /* cambios de estado en sitio */
+  --escalon: 24ms; /* retardo entre filas que entran escalonadas (máx. 8) */
+}
+
+[data-tema='claro'] {
+  color-scheme: light;
+
+  --fondo: #ffffff;
+  --texto: #171717;
+  --tenue: #525252;
+  --borde: #e0e0e0;
+  --borde-fuerte: #c9c9c9;
+  --velo: rgba(24, 24, 24, 0.32);
+
+  --opacidad-sin-foco: 0.6;
+
+  --term-fondo: #ffffff;
+  --term-texto: #171717;
+  --term-cursor: #b8b8b8;
+  --term-cursor-texto: #000000;
+  --term-seleccion-fondo: #171717;
+  --term-seleccion-texto: #ffffff;
+  --ansi-negro: #171717;
+  --ansi-rojo: #b4232c;
+  --ansi-verde: #1c7445;
+  --ansi-amarillo: #965800;
+  --ansi-azul: #2253cf;
+  --ansi-magenta: #8a3a9c;
+  --ansi-cian: #126a76;
+  --ansi-blanco: #b8b8b8;
+  --ansi-negro-brillante: #6b6b6b;
+  --ansi-rojo-brillante: #cf3540;
+  --ansi-verde-brillante: #27804f;
+  --ansi-amarillo-brillante: #94640a;
+  --ansi-azul-brillante: #2e64ea;
+  --ansi-magenta-brillante: #a44db6;
+  --ansi-cian-brillante: #1b7f8c;
+  --ansi-blanco-brillante: #f0f0f0;
+  --busqueda-coincidencia: rgba(0, 0, 0, 0.12);
+  --busqueda-coincidencia-borde: #6b6b6b;
+  --busqueda-activa: rgba(0, 0, 0, 0.25);
+  --busqueda-activa-borde: #000000;
+  --barra-scroll: rgba(0, 0, 0, 0.18);
+  --barra-scroll-hover: rgba(0, 0, 0, 0.32);
+}
+
+/*
+ * Sin `"color": true`, los colores con nombre son grises elegidos: pasados por
+ * el filtro, el rojo y el verde de un diff saldrían casi iguales. Lo quitado
+ * retrocede y lo puesto resalta; todos pasan de 4,5:1.
+ */
+:root:not([data-color='true']) {
+  --ansi-rojo: #8f8f8f;
+  --ansi-verde: #d9d9d9;
+  --ansi-amarillo: #b8b8b8;
+  --ansi-azul: #a6a6a6;
+  --ansi-magenta: #adadad;
+  --ansi-cian: #c4c4c4;
+  --ansi-rojo-brillante: #a3a3a3;
+  --ansi-verde-brillante: #f2f2f2;
+  --ansi-amarillo-brillante: #d0d0d0;
+  --ansi-azul-brillante: #bdbdbd;
+  --ansi-magenta-brillante: #c4c4c4;
+  --ansi-cian-brillante: #dcdcdc;
+}
+
+[data-tema='claro']:not([data-color='true']) {
+  --ansi-rojo: #737373;
+  --ansi-verde: #1f1f1f;
+  --ansi-amarillo: #525252;
+  --ansi-azul: #4a4a4a;
+  --ansi-magenta: #4f4f4f;
+  --ansi-cian: #3d3d3d;
+  --ansi-rojo-brillante: #6b6b6b;
+  --ansi-verde-brillante: #0f0f0f;
+  --ansi-amarillo-brillante: #5c5c5c;
+  --ansi-azul-brillante: #404040;
+  --ansi-magenta-brillante: #474747;
+  --ansi-cian-brillante: #333333;
+}

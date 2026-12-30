@@ -1,0 +1,83 @@
+import { MAX_TEXTO_TERMINAL } from './ipc-seguro.js'
+
+const MARCAS_BIDI = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g
+const MAX_CARACTERES_VISTA = 320
+const MAX_LINEAS_VISTA = 6
+
+export interface AvisoPegado {
+  lineas: number
+  mensaje: string
+}
+
+/**
+ * Quita a los controles C0, DEL y C1 su efecto en la terminal; solo sobreviven
+ * tab y saltos de línea. `Terminal.paste` de xterm envuelve el texto sin
+ * filtrarlo: un `ESC[201~` dentro del portapapeles cerraría el bracketed paste
+ * y lo que siguiera llegaría al shell como si se hubiera tecleado.
+ *
+ * Se sustituyen por su símbolo visible (ESC → ␛) en vez de borrarse, para que
+ * un pegado de una línea, que no pide confirmación, no cambie en silencio.
+ */
+export function neutralizarControles(texto: string): string {
+  return Array.from(texto, (caracter) => {
+    const codigo = caracter.charCodeAt(0)
+    if (caracter === '\t' || caracter === '\n' || caracter === '\r') return caracter
+    if (codigo < 0x20) return String.fromCharCode(0x2400 + codigo)
+    if (codigo === 0x7f) return '\u2421'
+    return codigo >= 0x80 && codigo <= 0x9f ? '\ufffd' : caracter
+  }).join('')
+}
+
+export function motivoPegadoRechazado(texto: string): string | null {
+  // El símbolo visible ocupa más bytes que el control: manda lo que se pega.
+  if (new TextEncoder().encode(neutralizarControles(texto)).byteLength <= MAX_TEXTO_TERMINAL) return null
+  return `El portapapeles supera el límite seguro de ${MAX_TEXTO_TERMINAL / (1024 * 1024)} MiB.`
+}
+
+function hacerVisiblesLosControles(texto: string): string {
+  return Array.from(texto, (caracter) => {
+    const codigo = caracter.charCodeAt(0)
+    const esControl =
+      codigo <= 0x08 || codigo === 0x0b || codigo === 0x0c || (codigo >= 0x0e && codigo <= 0x1f) || codigo === 0x7f
+    return esControl ? '�' : caracter
+  }).join('')
+}
+
+/** Un salto de línea convierte un pegado en una posible ejecución de comandos. */
+export function avisoParaPegado(texto: string): AvisoPegado | null {
+  if (!/[\r\n]/.test(texto)) return null
+
+  const normalizado = texto.replace(/\r\n?/g, '\n')
+  const lineas = normalizado.split('\n')
+  const visibles = hacerVisiblesLosControles(lineas.slice(0, MAX_LINEAS_VISTA).join('\n'))
+    // Las marcas bidireccionales pueden hacer que el comando visible no sea el
+    // que realmente se pega. Se muestran, no se eliminan del texto original.
+    .replace(MARCAS_BIDI, (marca) => `\\u${marca.charCodeAt(0).toString(16).padStart(4, '0')}`)
+  const recortada = visibles.length > MAX_CARACTERES_VISTA ? `${visibles.slice(0, MAX_CARACTERES_VISTA)}…` : visibles
+  const hayMas = lineas.length > MAX_LINEAS_VISTA || visibles.length > MAX_CARACTERES_VISTA
+  const vista = hayMas && !recortada.endsWith('…') ? `${recortada}\n…` : recortada
+
+  return {
+    lineas: lineas.length,
+    mensaje: `¿Pegar ${lineas.length} líneas en la terminal?\n\n${vista}\n\nEl pegado puede ejecutar comandos.`,
+  }
+}
+
+/**
+ * Única decisión de pegado para teclado, menú nativo y menú contextual. `pegar` debe ser
+ * `Terminal.paste`, nunca el IPC crudo, para conservar bracketed paste.
+ */
+export function pegarConConfirmacion(
+  original: string,
+  pegar: (texto: string) => void,
+  confirmar: (mensaje: string) => boolean,
+): boolean {
+  // Se neutraliza antes de avisar: lo confirmado es lo mismo que se pega.
+  const texto = neutralizarControles(original)
+  if (texto === '') return false
+  if (motivoPegadoRechazado(texto) !== null) return false
+  const aviso = avisoParaPegado(texto)
+  if (aviso !== null && !confirmar(aviso.mensaje)) return false
+  pegar(texto)
+  return true
+}

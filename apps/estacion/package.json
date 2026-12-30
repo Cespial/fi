@@ -1,0 +1,37 @@
+{
+  "name": "@estacion/app",
+  "version": "0.0.1",
+  "description": "fi, una terminal para agentes de programación",
+  "author": "Cespial",
+  "private": true,
+  "type": "module",
+  "main": "./out/main/index.js",
+  "scripts": {
+    "predev": "npm run build:daemon --prefix ../..",
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "package": "electron-builder --config electron-builder.yml --mac --arm64",
+    "package:dir": "electron-builder --config electron-builder.yml --mac --arm64 --dir"
+  },
+  "dependencies": {
+    "@estacion/client": "*",
+    "@estacion/protocol": "*",
+    "@fontsource/geist-mono": "6.0.1",
+    "@fontsource/jetbrains-mono": "5.3.0",
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/addon-search": "0.16.0",
+    "@xterm/addon-web-links": "0.12.0",
+    "@xterm/addon-webgl": "0.19.0",
+    "@xterm/xterm": "6.0.0",
+    "lucide-react": "1.96.0"
+  },
+  "devDependencies": {
+    "@types/react": "19.2.18",
+    "@types/react-dom": "19.2.4",
+    "@vitejs/plugin-react": "5.2.0",
+    "electron": "43.10.1",
+    "electron-vite": "5.0.0",
+    "react": "19.2.8",
+    "react-dom": "19.2.8"
+  }
+}

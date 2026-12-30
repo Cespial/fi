@@ -1,0 +1,42 @@
+{
+  "agentes": [
+    {
+      "id": "claude",
+      "nombre": "Claude",
+      "comando": "claude",
+      "integracion": "claude",
+      "flagModelo": "--model",
+      "modelos": ["opus", "sonnet"]
+    },
+    { "id": "codex", "nombre": "Codex", "comando": "codex", "integracion": "codex", "flagModelo": "--model" }
+  ],
+  "arranque": "Lee ~/notas/{proyecto}.md y mira el estado de {carpeta} con git status y los últimos commits. Dime en menos de 15 líneas qué se hizo último, qué espera mi decisión y qué propones. No cambies nada hasta que te responda.",
+  "proyectos": [
+    {
+      "id": "web",
+      "nombre": "Sitio web",
+      "carpeta": "~/proyectos/web",
+      "procesos": [
+        { "id": "claude", "nombre": "Claude", "agente": "claude" },
+        { "id": "codex", "nombre": "Codex", "agente": "codex" },
+        { "id": "dev", "nombre": "servidor", "comando": "npm run dev" },
+        {
+          "id": "registro",
+          "nombre": "registro remoto",
+          "comando": "ssh servidor 'tail -F ~/app/app.log'",
+          "soloLectura": true
+        }
+      ],
+      "bucles": [
+        {
+          "id": "verde",
+          "nombre": "Pruebas en verde",
+          "agente": "claude",
+          "encargo": "Deja las pruebas en verde corrigiendo la causa. No cambies las pruebas ni hagas commit.",
+          "verificar": "npm test",
+          "vueltas": 5
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,268 @@
+name: Release macOS arm64
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Signed annotated semver tag to release
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-macos-${{ inputs.tag }}
+  cancel-in-progress: false
+
+env:
+  # Trust root público; configúrese como repository/organization variables.
+  # Nunca se acepta una clave descubierta desde el tag o desde GitHub actor.
+  ESTACION_RELEASE_SIGNER_FINGERPRINT: ${{ vars.RELEASE_SIGNER_GPG_FINGERPRINT }}
+  ESTACION_RELEASE_SIGNER_PUBLIC_KEY_BASE64: ${{ vars.RELEASE_SIGNER_GPG_PUBLIC_KEY_BASE64 }}
+
+jobs:
+  verify-release-source:
+    name: Verify signed tag before requesting secrets
+    # La ejecución se inicia únicamente desde la policy revisada de main. El
+    # tag es dato no confiable hasta que el verifier GPG lo acepte.
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: macos-15
+    timeout-minutes: 10
+    outputs:
+      commit: ${{ steps.verify.outputs.commit }}
+      tag: ${{ steps.verify.outputs.tag }}
+    steps:
+      - name: Checkout trusted verifier from default branch
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+          path: policy
+
+      - name: Checkout candidate by immutable SHA
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ inputs.tag }}
+          path: candidate
+
+      - name: Verify signed tag is exactly trusted main with trusted policy
+        id: verify
+        env:
+          CANDIDATE_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          test "$(git -C policy rev-parse HEAD)" = "$(git -C policy rev-parse refs/remotes/origin/main)"
+          git -C candidate fetch --force origin +refs/heads/main:refs/remotes/origin/main '+refs/tags/*:refs/tags/*'
+          printf '%s\n' "$CANDIDATE_TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$'
+          test "$(git -C candidate cat-file -t "refs/tags/$CANDIDATE_TAG")" = tag
+          ESTACION_RELEASE_TAG="$CANDIDATE_TAG" node policy/scripts/verify-release-source.mjs candidate
+          echo "commit=$(git -C candidate rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "tag=$CANDIDATE_TAG" >> "$GITHUB_OUTPUT"
+
+  build-release-candidate:
+    name: Build and verify unsigned candidate without secrets
+    needs: verify-release-source
+    runs-on: macos-15
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      archive-sha256: ${{ steps.archive.outputs.sha256 }}
+    steps:
+      - name: Require Apple Silicon
+        run: test "$(uname -m)" = arm64
+
+      - name: Checkout verified candidate by immutable SHA
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ needs.verify-release-source.outputs.commit }}
+
+      - name: Reverify candidate commit and tag
+        env:
+          CANDIDATE_COMMIT: ${{ needs.verify-release-source.outputs.commit }}
+          CANDIDATE_TAG: ${{ needs.verify-release-source.outputs.tag }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_COMMIT"
+          test "$(git rev-parse "refs/tags/$CANDIDATE_TAG^{commit}")" = "$CANDIDATE_COMMIT"
+
+      - name: Use pinned Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22.22.0
+          cache: npm
+
+      - name: Install, check and package unsigned candidate
+        run: |
+          set -euo pipefail
+          npm ci
+          npm run check
+          npm run test:e2e:electron
+          npm run package:dir
+          npm run package:inspect
+          npm run package:smoke
+          npm run canary:providers:packaged
+          npm run package:archive
+          npm run sbom
+
+      - name: Record unsigned archive digest
+        id: archive
+        run: |
+          set -euo pipefail
+          test -f dist/fi-macos-arm64-unsigned.zip
+          test -f dist/sbom.cdx.json
+          archive_sha256="$(shasum -a 256 dist/fi-macos-arm64-unsigned.zip | awk '{print $1}')"
+          printf '%s\n' "$archive_sha256" | grep -Eq '^[0-9a-f]{64}$'
+          echo "sha256=$archive_sha256" >> "$GITHUB_OUTPUT"
+
+      - name: Upload immutable unsigned candidate
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: estacion-release-unsigned-candidate
+          path: |
+            dist/fi-macos-arm64-unsigned.zip
+            dist/sbom.cdx.json
+          if-no-files-found: error
+          retention-days: 1
+
+  build-sign-notarize:
+    name: Sign, notarize, verify and attest
+    needs: [verify-release-source, build-release-candidate]
+    runs-on: macos-15
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    # Debe configurarse con required reviewers, prevent self-review y una regla
+    # de deployment que solo admita la rama protegida main. El tag ya fue
+    # validado por firma contra el tip exacto de main. Los secretos Apple viven aquí,
+    # nunca como repository secrets accesibles antes de la aprobación.
+    environment: macos-release
+    env:
+      ESTACION_RELEASE_TAG: ${{ needs.verify-release-source.outputs.tag }}
+    steps:
+      - name: Require Apple Silicon
+        run: test "$(uname -m)" = arm64
+
+      - name: Checkout trusted verifier from default branch
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+          path: policy
+
+      - name: Reverify trusted policy commit
+        env:
+          CANDIDATE_COMMIT: ${{ needs.verify-release-source.outputs.commit }}
+        working-directory: policy
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$(git rev-parse refs/remotes/origin/main)"
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_COMMIT"
+
+      - name: Use pinned Node.js without candidate install
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22.22.0
+
+      - name: Download immutable unsigned candidate
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: estacion-release-unsigned-candidate
+          path: policy/dist
+
+      - name: Verify downloaded candidate shape and digest
+        env:
+          EXPECTED_ARCHIVE_SHA256: ${{ needs.build-release-candidate.outputs.archive-sha256 }}
+        working-directory: policy
+        run: |
+          set -euo pipefail
+          test "$(find dist -mindepth 1 -maxdepth 1 -print | LC_ALL=C sort)" = $'dist/fi-macos-arm64-unsigned.zip\ndist/sbom.cdx.json'
+          test -f dist/fi-macos-arm64-unsigned.zip && test ! -L dist/fi-macos-arm64-unsigned.zip
+          test -f dist/sbom.cdx.json && test ! -L dist/sbom.cdx.json
+          printf '%s\n' "$EXPECTED_ARCHIVE_SHA256" | grep -Eq '^[0-9a-f]{64}$'
+          actual_sha256="$(shasum -a 256 dist/fi-macos-arm64-unsigned.zip | awk '{print $1}')"
+          test "$actual_sha256" = "$EXPECTED_ARCHIVE_SHA256"
+
+      - name: Validate, safely extract and fingerprint unsigned candidate
+        id: prepare
+        env:
+          EXPECTED_ARCHIVE_SHA256: ${{ needs.build-release-candidate.outputs.archive-sha256 }}
+        run: |
+          set -euo pipefail
+          node policy/scripts/prepare-release-artifact.mjs "$GITHUB_WORKSPACE/policy/dist/fi-macos-arm64-unsigned.zip"
+          manifest_sha256="$(shasum -a 256 policy/dist/release-archive-manifest.json | awk '{print $1}')"
+          printf '%s\n' "$manifest_sha256" | grep -Eq '^[0-9a-f]{64}$'
+          echo "manifest-sha256=$manifest_sha256" >> "$GITHUB_OUTPUT"
+
+      - name: Import credentials, sign, notarize and verify with trusted policy
+        env:
+          MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+          TEMP_KEYCHAIN_PASSWORD: ${{ secrets.MACOS_TEMP_KEYCHAIN_PASSWORD }}
+          ESTACION_MAC_IDENTITY: ${{ secrets.MACOS_DEVELOPER_ID_APPLICATION }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          EXPECTED_ARCHIVE_SHA256: ${{ needs.build-release-candidate.outputs.archive-sha256 }}
+          EXPECTED_PREPARED_MANIFEST_SHA256: ${{ steps.prepare.outputs.manifest-sha256 }}
+        run: |
+          set -euo pipefail
+          cleanup() {
+            if [ -n "${keychain:-}" ]; then
+              security delete-keychain "$keychain" >/dev/null 2>&1 || true
+            fi
+            rm -f "${api_key:-}" "${certificate:-}"
+          }
+          trap cleanup EXIT
+          for name in MACOS_CERTIFICATE_P12_BASE64 MACOS_CERTIFICATE_PASSWORD APPLE_API_KEY_P8_BASE64 TEMP_KEYCHAIN_PASSWORD ESTACION_MAC_IDENTITY APPLE_TEAM_ID APPLE_API_KEY_ID APPLE_API_ISSUER; do
+            test -n "${!name:-}" || { echo "missing release secret: $name" >&2; exit 1; }
+          done
+          certificate="$RUNNER_TEMP/estacion-developer-id.p12"
+          api_key="$RUNNER_TEMP/AuthKey_${APPLE_API_KEY_ID}.p8"
+          keychain="$RUNNER_TEMP/estacion-release.keychain-db"
+          printf '%s' "$MACOS_CERTIFICATE_P12_BASE64" | base64 --decode > "$certificate"
+          printf '%s' "$APPLE_API_KEY_P8_BASE64" | base64 --decode > "$api_key"
+          chmod 600 "$certificate" "$api_key"
+          security create-keychain -p "$TEMP_KEYCHAIN_PASSWORD" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$TEMP_KEYCHAIN_PASSWORD" "$keychain"
+          security import "$certificate" -k "$keychain" -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$TEMP_KEYCHAIN_PASSWORD" "$keychain"
+          security list-keychains -d user -s "$keychain"
+          export CSC_KEYCHAIN="$keychain"
+          export APPLE_API_KEY="$api_key"
+          node policy/scripts/sign-notarize-release-artifact.mjs "$GITHUB_WORKSPACE/policy/dist/release-archive-manifest.json"
+          node policy/scripts/verify-release-macos.mjs
+          node policy/scripts/release-evidence.mjs
+          node policy/scripts/verify-release-evidence.mjs
+
+      - name: Attest DMG and ZIP provenance
+        uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # v4.2.1
+        with:
+          subject-path: |
+            policy/dist/fi-*-macos-arm64.dmg
+            policy/dist/fi-*-macos-arm64.zip
+
+      - name: Upload verified release evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: estacion-macos-arm64-signed-notarized
+          path: |
+            policy/dist/fi-*-macos-arm64.dmg
+            policy/dist/fi-*-macos-arm64.zip
+            policy/dist/SHA256SUMS
+            policy/dist/sbom.cdx.json
+            policy/dist/release-provenance.intoto.json
+          if-no-files-found: error
+          retention-days: 30

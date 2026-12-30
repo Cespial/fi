@@ -1,0 +1,435 @@
+.estado-vacio {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  text-align: center;
+  color: var(--tenue);
+}
+.estado-vacio p {
+  margin: var(--e-1) 0;
+}
+
+/* --- Sin terminales --- */
+/* Donde empezaría a escribir la terminal. */
+.vacio-fi {
+  position: absolute;
+  inset: var(--e-1) var(--e-4) auto;
+  color: var(--tenue);
+  font-size: var(--t-11);
+  line-height: var(--l-11);
+}
+.vacio-fi p {
+  margin: 0 0 var(--l-11);
+}
+.vacio-fi b {
+  font-family: var(--fuente-fi);
+  color: var(--texto);
+  font-weight: var(--peso-fuerte);
+}
+
+/* --- Franja inferior: todo lo que no es terminal ---
+   Como en fx: un campo con su barra, una regla, lo que haya que leer y una pista
+   gris, sobre la barra de estado y a todo el ancho del panel. No flota. Las filas
+   miden lo que una de la terminal, y el texto cae en su misma columna. */
+.franja {
+  position: fixed;
+  inset: auto 0 var(--alto-barra-estado) var(--ancho-sidebar);
+  flex-direction: column;
+  width: auto;
+  max-width: none;
+  max-height: calc(100vh - var(--alto-cabecera) - var(--alto-barra-estado));
+  margin: 0;
+  padding: var(--media-fila) var(--e-4) 0;
+  overflow: hidden;
+  border: 0;
+  outline: none;
+  background: var(--fondo);
+  color: var(--tenue);
+  font-family: var(--fuente-mono);
+  font-size: var(--t-11);
+  line-height: var(--l-11);
+  /* Salida: solo se funde. `display` y `overlay` esperan a que acabe, así el
+     diálogo ya está cerrado (y el foco, devuelto) mientras se desvanece. */
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    opacity var(--dur-1) var(--curva-entrada),
+    overlay var(--dur-1) allow-discrete,
+    display var(--dur-1) allow-discrete;
+}
+.layout.sidebar-oculta .franja {
+  left: 0;
+}
+.franja::after {
+  content: '';
+  flex: none;
+  height: 1px;
+  margin-top: var(--media-fila);
+  background: var(--borde-fuerte);
+}
+.franja[open] {
+  display: flex;
+  opacity: 1;
+  pointer-events: auto;
+  transition: opacity var(--dur-1) var(--curva-salida);
+}
+@starting-style {
+  .franja[open] {
+    opacity: 0;
+  }
+}
+.franja::backdrop {
+  background: transparent;
+}
+
+.franja-campo {
+  position: relative;
+  display: flex;
+  flex: none;
+  gap: 1ch;
+  height: calc(var(--l-11) + var(--media-fila) + 1px);
+  margin: 0 0 var(--media-fila);
+  border-bottom: 1px solid var(--borde-fuerte);
+}
+/* En el margen, donde los comandos que fallan llevan la suya. */
+.franja-barra {
+  position: absolute;
+  left: -10px;
+  width: 2px;
+  height: var(--l-11);
+  background: var(--texto);
+}
+.franja-campo input {
+  flex: 1;
+  min-width: 0;
+  height: var(--l-11);
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--texto);
+  font: inherit;
+  /* Es el único elemento enfocable y el foco nunca sale de él: el cursor basta. */
+  outline: none;
+}
+.franja-linea {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.franja-prefijo {
+  flex: 0 1 auto;
+  max-width: 60%;
+}
+/* Lo que puso el usuario; lo que dice fi va en gris. */
+.franja-linea b {
+  color: var(--texto);
+  font-weight: var(--peso-normal);
+}
+.franja-detalle {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.franja-error {
+  color: var(--texto);
+}
+.franja-pie {
+  display: flex;
+  flex: none;
+  min-height: var(--l-11);
+}
+.franja-detalle + .franja-pie {
+  margin-top: var(--l-11);
+}
+.franja-pie button {
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+.franja-pie button + button::before {
+  content: '·';
+  margin: 0 1ch;
+}
+.franja-pie button:hover {
+  color: var(--texto);
+}
+
+/* --- Paleta de comandos y selector de agente --- */
+.paleta-lista {
+  flex: 0 1 auto;
+  min-height: 0;
+  /* Un alto múltiplo de la fila: ninguna sale cortada. */
+  max-height: min(224px, round(down, 100vh - 160px, var(--l-11)));
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+.paleta-lista[data-sentido] {
+  animation: paleta-paso var(--dur-2) var(--curva-salida);
+}
+.paleta-lista[data-sentido='avanza'] {
+  --desde: 8px;
+}
+.paleta-lista[data-sentido='vuelve'] {
+  --desde: -8px;
+}
+@keyframes paleta-paso {
+  from {
+    opacity: 0;
+    transform: translateX(var(--desde));
+  }
+}
+.paleta-item {
+  display: flex;
+  gap: 2ch;
+  width: 100%;
+  height: var(--l-11);
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--tenue);
+  font: inherit;
+  text-align: left;
+  /* Se navega rápido: la selección no se anima. */
+  transition: none;
+}
+.paleta-item[aria-selected='true'] {
+  color: var(--texto);
+  font-weight: var(--peso-fuerte);
+}
+.paleta-item-titulo {
+  flex: none;
+  min-width: 30ch;
+  max-width: 60%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.paleta-item-detalle {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--tenue);
+  font-weight: var(--peso-normal);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.paleta-item-estado {
+  flex: none;
+  color: var(--tenue);
+  font-weight: var(--peso-normal);
+  font-variant-numeric: tabular-nums;
+}
+.paleta-item-estado[data-estado='te necesita'] {
+  color: var(--texto);
+}
+/* Lo que hará un bucle: se lee antes de iniciarlo y no se elige. */
+.paleta-lista:has(+ .paleta-datos) {
+  flex: none;
+}
+.paleta-datos {
+  min-height: 0;
+  margin: var(--l-11) 0 0;
+  overflow-y: auto;
+}
+.paleta-datos > div {
+  display: grid;
+  grid-template-columns: 30ch 1fr;
+  gap: 2ch;
+}
+.paleta-datos dt {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.paleta-datos dd {
+  display: -webkit-box;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+.paleta-datos dd.suyo {
+  color: var(--texto);
+}
+.paleta-vacia {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+/* Una fila en blanco entre lo que se lee y la pista. */
+.paleta > .franja-pie {
+  margin-top: var(--l-11);
+}
+
+/* --- Búsqueda en la terminal ---
+   Ocupa el sitio de la barra de estado, salvo su derecha y sus avisos. Es de su
+   terminal, pero sale al pie de la ventana: `fixed`, y con otro panel al frente se guarda. */
+.barra-busqueda.franja-campo {
+  position: fixed;
+  inset: auto anchor(--estado-ocupado left, 0) 0 var(--ancho-sidebar);
+  z-index: 5;
+  height: var(--alto-barra-estado);
+  margin: 0;
+  padding: calc(var(--media-fila) - 1px) var(--e-4) 0;
+  border: 0;
+  border-top: 1px solid var(--borde-fuerte);
+  background: var(--fondo);
+  color: var(--tenue);
+  font-size: var(--t-11);
+  line-height: var(--l-11);
+}
+.layout.sidebar-oculta .barra-busqueda.franja-campo {
+  left: 0;
+}
+.barra-busqueda > .franja-barra {
+  left: 6px;
+}
+.panel-sin-foco .barra-busqueda {
+  display: none;
+}
+.barra-busqueda-contador {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* --- Diálogos --- */
+.dialogo-diff {
+  border: 1px solid var(--borde);
+  background: var(--fondo);
+  color: var(--texto);
+  user-select: text;
+}
+.dialogo-diff::backdrop {
+  background: var(--velo);
+}
+.dialogo-diff[open] {
+  animation: dialogo-entra var(--dur-3) var(--curva-salida);
+}
+.dialogo-diff[open]::backdrop {
+  animation: velo-entra var(--dur-3) var(--curva-salida);
+}
+@keyframes dialogo-entra {
+  from {
+    opacity: 0;
+    transform: scale(0.98);
+  }
+}
+@keyframes velo-entra {
+  from {
+    opacity: 0;
+  }
+}
+/* Reciben el foco por código para el lector de pantalla; no son controles. */
+.dialogo-diff:focus-visible,
+.dialogo-diff [tabindex='-1']:focus-visible {
+  outline: none;
+}
+.dialogo-diff h2 {
+  margin: 0;
+  font-size: var(--t-11);
+  font-weight: var(--peso-fuerte);
+  line-height: var(--l-11);
+}
+
+.dialogo-diff {
+  width: min(880px, calc(100vw - 48px));
+  max-width: none;
+  max-height: calc(100vh - 48px);
+  padding: 0;
+  overflow: auto;
+}
+.dialogo-diff > header {
+  position: sticky;
+  top: 0;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--e-4);
+  padding: var(--e-4) var(--e-5);
+  border-bottom: 1px solid var(--borde);
+  background: var(--fondo);
+}
+.dialogo-diff > header p {
+  margin: var(--e-1) 0 0;
+  color: var(--tenue);
+  font-size: var(--t-11);
+  line-height: var(--l-11);
+}
+.dialogo-diff-acciones {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--e-2);
+}
+.dialogo-diff-cuerpo {
+  display: grid;
+  gap: var(--e-4);
+  padding: var(--e-4) var(--e-5) var(--e-5);
+}
+.dialogo-diff-cuerpo p {
+  margin: 0;
+}
+.dialogo-diff-frescura {
+  color: var(--tenue);
+  font-size: var(--t-11);
+  line-height: var(--l-11);
+}
+.dialogo-diff dl {
+  display: grid;
+  gap: var(--e-1);
+  margin: 0;
+  font-size: var(--t-11);
+  line-height: var(--l-11);
+}
+.dialogo-diff dl > div {
+  display: grid;
+  grid-template-columns: 48px minmax(0, 1fr);
+  gap: var(--e-3);
+}
+.dialogo-diff dt {
+  color: var(--tenue);
+}
+.dialogo-diff dd {
+  margin: 0;
+  font-family: var(--fuente-mono);
+  overflow-wrap: anywhere;
+}
+.dialogo-diff-patch {
+  max-height: min(48vh, 520px);
+  margin: 0;
+  padding: var(--e-3);
+  overflow: auto;
+  border: 1px solid var(--borde);
+  background: var(--fondo);
+  font-size: var(--t-11);
+  line-height: var(--l-11);
+  white-space: pre;
+}
+.dialogo-diff-error {
+  display: grid;
+  justify-items: start;
+  gap: var(--e-3);
+  padding-left: var(--e-3);
+  border-left: 2px solid var(--texto);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  /* El bloque global de base.css no alcanza a `::backdrop`. */
+  .dialogo-diff[open]::backdrop {
+    animation: none;
+  }
+}
+@media (max-width: 640px) {
+  /* La barra lateral se superpone: el panel ocupa toda la ventana. */
+  .franja,
+  .barra-busqueda.franja-campo {
+    left: 0;
+  }
+}

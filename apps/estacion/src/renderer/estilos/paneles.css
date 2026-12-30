@@ -1,0 +1,77 @@
+/* Paneles divididos: posición de cada caja, divisores y panel sin foco. */
+.paneles {
+  position: absolute;
+  inset: 0;
+  /* Los divisores van sobre las terminales, pero bajo los avisos del lienzo. */
+  isolation: isolate;
+}
+.panel-caja {
+  position: absolute;
+  overflow: hidden;
+}
+.paneles[hidden],
+.panel-caja[hidden] {
+  display: none;
+}
+.panel-caja .terminal-host {
+  transition: opacity var(--dur-1) var(--curva-estandar);
+}
+/* El contorno del cursor lo pone xterm al perder el foco. */
+.panel-sin-foco .terminal-host {
+  opacity: var(--opacidad-sin-foco);
+}
+/* La caja del divisor no tiene grosor: 5 px de zona de arrastre y 1 px de línea,
+   centrados en la frontera. */
+.divisor-panel {
+  position: absolute;
+  z-index: 1;
+}
+/* La caja no tiene grosor: el anillo de foco rodea la zona de arrastre. */
+.divisor-panel:focus-visible {
+  outline: none;
+}
+.divisor-panel:focus-visible::before {
+  outline: 2px solid var(--tenue);
+  outline-offset: -1px;
+}
+.divisor-panel::before,
+.divisor-panel::after {
+  content: '';
+  position: absolute;
+}
+.divisor-fila,
+.divisor-fila::before {
+  cursor: col-resize;
+}
+.divisor-columna,
+.divisor-columna::before {
+  cursor: row-resize;
+}
+.divisor-fila::before {
+  inset: 0 -2px 0 -3px;
+}
+.divisor-columna::before {
+  inset: -3px 0 -2px;
+}
+.divisor-panel::after {
+  background: var(--borde);
+  pointer-events: none;
+  transition: background-color var(--dur-1) var(--curva-estandar);
+}
+.divisor-fila::after {
+  inset: 0 0 0 -1px;
+}
+.divisor-columna::after {
+  inset: -1px 0 0;
+}
+.divisor-panel:hover::after,
+.divisor-panel:focus-visible::after,
+.divisor-panel.arrastrando::after {
+  background: var(--tenue);
+}
+/* Mientras se arrastra, cubre la ventana: el cursor no cambia al pasar sobre
+   otra cosa y las terminales no reciben el movimiento. */
+.divisor-panel.arrastrando::before {
+  position: fixed;
+  inset: 0;
+}

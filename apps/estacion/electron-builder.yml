@@ -1,0 +1,75 @@
+appId: co.cespial.fi
+productName: fi
+executableName: fi
+copyright: Copyright © 2026 Cespial
+asar: true
+asarUnpack:
+  - '**/*.node'
+  - '**/spawn-helper'
+electronFuses:
+  runAsNode: true
+  enableCookieEncryption: true
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  enableEmbeddedAsarIntegrityValidation: true
+  onlyLoadAppFromAsar: true
+  loadBrowserProcessSpecificV8Snapshot: false
+  grantFileProtocolExtraPrivileges: false
+  resetAdHocDarwinSignature: true
+directories:
+  output: ../../dist
+files:
+  - out/**
+  - package.json
+extraResources:
+  - from: ../../packages/daemon/dist/termd.mjs
+    to: daemon/termd.mjs
+  - from: ../../packages/daemon/dist/claude-helper.mjs
+    to: daemon/claude-helper.mjs
+  - from: ../../packages/daemon/dist/fi-bucle.mjs
+    to: daemon/fi-bucle.mjs
+  - from: ../../node_modules/node-pty
+    to: daemon/node_modules/node-pty
+    filter:
+      - package.json
+      - LICENSE
+      - lib/**
+      - prebuilds/darwin-arm64/**
+  - from: ../../node_modules/@anthropic-ai/claude-agent-sdk
+    to: daemon/node_modules/@anthropic-ai/claude-agent-sdk
+    filter:
+      - '**/*'
+  - from: ../../node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64
+    to: daemon/node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64
+    filter:
+      - '**/*'
+  - from: ../../node_modules/@openai/codex
+    to: daemon/node_modules/@openai/codex
+    filter:
+      - '**/*'
+  - from: ../../node_modules/@openai/codex-darwin-arm64
+    to: daemon/node_modules/@openai/codex-darwin-arm64
+    filter:
+      - '**/*'
+mac:
+  icon: build/icon.icns
+  extendInfo:
+    CFBundleDisplayName: fi
+  minimumSystemVersion: '14.0'
+  target:
+    - target: dmg
+      arch:
+        - arm64
+    - target: zip
+      arch:
+        - arm64
+  category: public.app-category.developer-tools
+  hardenedRuntime: true
+  gatekeeperAssess: false
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.inherit.plist
+  notarize: false
+  identity: null
+dmg:
+  sign: false
+publish: null

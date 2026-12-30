@@ -1,0 +1,16 @@
+{
+  "name": "@estacion/client",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/daemon-client.ts",
+  "exports": {
+    ".": "./src/daemon-client.ts"
+  },
+  "dependencies": {
+    "@estacion/protocol": "*"
+  },
+  "devDependencies": {
+    "@estacion/daemon": "*"
+  }
+}

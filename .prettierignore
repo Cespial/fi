@@ -1,0 +1,13 @@
+node_modules
+dist
+out
+coverage
+artifacts
+package-lock.json
+*.tsbuildinfo
+
+# Copias de trabajo de otras ramas: cada una se revisa desde su carpeta.
+.claude/worktrees/
+
+# Artefactos generados; `protocol:schema:check` es su gate autoritativo.
+packages/protocol/schema/

@@ -1,0 +1,224 @@
+/* Reset, foco, rejilla de la ventana y primitivas `.fi-*`. Se importa justo
+   después de tokens.css: cualquier hoja posterior puede afinar lo de aquí. */
+* {
+  box-sizing: border-box;
+}
+.solo-lector {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+:focus-visible {
+  outline: 2px solid var(--tenue);
+  outline-offset: 2px;
+}
+/* Con `:where`, cualquier regla puede pedir otra cosa: las filas de la franja miden 14 px. */
+:where(
+  button,
+  input:not([type='checkbox']):not([type='radio']),
+  textarea:not(.xterm-helper-textarea),
+  select,
+  [role='slider']
+) {
+  min-height: var(--alto-minimo);
+}
+button,
+input,
+select,
+textarea:not(.xterm-helper-textarea) {
+  transition-property: background-color, border-color, color, opacity;
+  transition-duration: var(--dur-1);
+  transition-timing-function: var(--curva-estandar);
+}
+code,
+kbd,
+pre {
+  font-family: var(--fuente-mono);
+}
+:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+body {
+  margin: 0;
+  background: var(--fondo);
+  color: var(--texto);
+  font-family: var(--fuente-mono);
+  font-size: var(--t-11);
+  line-height: var(--l-11);
+  overflow: hidden;
+  user-select: none;
+}
+
+/* El pulgar solo se ve con el puntero dentro del contenedor. */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-thumb {
+  background: transparent;
+}
+:hover::-webkit-scrollbar-thumb {
+  background: var(--barra-scroll);
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--barra-scroll-hover);
+}
+
+.layout {
+  display: grid;
+  grid-template-columns: var(--ancho-sidebar) 1fr;
+  height: 100vh;
+  transition: grid-template-columns var(--dur-3) var(--curva-salida);
+}
+/* Desactivada durante el arrastre continuo: con ella puesta, cada
+   micro-cambio de ancho se anima con retraso y el arrastre se siente pegajoso
+   en vez de seguir al ratón. */
+.layout.arrastrando-ancho {
+  transition: none;
+}
+/* 0px, no display:none: con display:none no habría transición que animar. */
+.layout.sidebar-oculta {
+  grid-template-columns: 0px 1fr;
+}
+.layout.sidebar-oculta .sidebar {
+  overflow: hidden;
+}
+
+/* No es el contenedor posicionado: con la franja de arrastre ocupando alto
+   real (no superpuesto), el `.lienzo` es quien hace ese papel para
+   ChatView/TerminalView. */
+.panel-terminal {
+  display: flex;
+  flex-direction: column;
+  background: var(--fondo);
+}
+.lienzo {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+/* --- Primitivas --- */
+.fi-boton,
+.fi-boton-fantasma,
+.fi-boton-icono {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: var(--e-2);
+  height: var(--alto-control);
+  padding: 0 var(--e-3);
+  border: 0;
+  font-family: var(--fuente-mono);
+  font-size: var(--t-11);
+  line-height: var(--l-11);
+  white-space: nowrap;
+  cursor: default;
+  transition-property: background-color, border-color, color, opacity, transform;
+}
+.fi-boton:active:not(:disabled),
+.fi-boton-fantasma:active:not(:disabled),
+.fi-boton-icono:active:not(:disabled) {
+  transform: scale(0.98);
+}
+.fi-boton {
+  border: 1px solid var(--borde-fuerte);
+  background: transparent;
+  color: var(--texto);
+}
+.fi-boton:hover:not(:disabled) {
+  border-color: var(--texto);
+}
+.fi-boton-fantasma,
+.fi-boton-icono {
+  background: transparent;
+  color: var(--tenue);
+}
+.fi-boton-fantasma {
+  padding: 0 var(--e-2);
+}
+.fi-boton-icono {
+  width: var(--alto-minimo);
+  height: var(--alto-minimo);
+  padding: 0;
+}
+.fi-boton-fantasma:hover:not(:disabled),
+.fi-boton-icono:hover:not(:disabled) {
+  color: var(--texto);
+}
+.fi-kbd {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  color: var(--tenue);
+  font-family: var(--fuente-mono);
+  font-size: var(--t-11);
+  line-height: var(--l-11);
+}
+.fi-icono {
+  display: block;
+  flex: none;
+}
+.fi-progreso {
+  position: relative;
+  width: 100%;
+  height: 2px;
+  overflow: hidden;
+  background: var(--borde);
+}
+.fi-progreso::after {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 30%;
+  background: var(--tenue);
+  animation: fi-progreso var(--dur-progreso) linear infinite;
+}
+/* Porcentajes del propio tramo (30 % de la pista): 334 % lo saca por la derecha. */
+@keyframes fi-progreso {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(334%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+  }
+  .fi-boton:active:not(:disabled),
+  .fi-boton-fantasma:active:not(:disabled),
+  .fi-boton-icono:active:not(:disabled) {
+    transform: none;
+  }
+  .fi-progreso::after {
+    width: 100%;
+    opacity: 0.5;
+    animation: none;
+  }
+}
+
+@media (max-width: 640px) {
+  .layout,
+  .layout.sidebar-oculta {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .panel-terminal {
+    min-width: 0;
+  }
+}

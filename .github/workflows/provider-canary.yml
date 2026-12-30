@@ -1,0 +1,46 @@
+name: Provider contract canary
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: provider-canary
+  cancel-in-progress: false
+
+jobs:
+  claude-and-codex:
+    name: Claude, Codex and managed sandbox
+    runs-on: macos-15
+    timeout-minutes: 20
+    environment: provider-canary
+    steps:
+      - name: Require Apple Silicon
+        run: test "$(uname -m)" = arm64
+
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Use pinned Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22.22.0
+          cache: npm
+
+      - name: Install from lockfile
+        run: npm ci
+
+      - name: Build isolated runtime helpers
+        run: npm run build:daemon
+
+      - name: Run real provider and sandbox canaries
+        env:
+          ESTACION_REAL_PROVIDER_CANARY: '1'
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: npm run canary:providers

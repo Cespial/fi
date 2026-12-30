@@ -1,0 +1,151 @@
+/* Cabecera del panel (título de ventana) y barra de estado. Ninguna lleva fondo
+   ni borde: se distinguen de la terminal por tipografía y gris. */
+
+/* --- Cabecera --- */
+.franja-arrastre {
+  position: relative;
+  flex: none;
+  display: flex;
+  align-items: center;
+  height: var(--alto-cabecera);
+  /* Reserva de los semáforos. Con la sidebar visible no hay nada a la
+     izquierda y el título se centra aparte, así que no hace falta otra medida. */
+  padding: 0 var(--e-3) 0 78px;
+  -webkit-app-region: drag;
+}
+/* En reposo no se ve. Lo revela pasar por encima de él, no de la cabecera: en la
+   zona de arrastre macOS se queda con el puntero. */
+.cabecera-panel .btn-sidebar:not(:hover, :focus-visible) {
+  opacity: 0;
+}
+/* Centrado en el panel, no en el hueco que deja el botón. */
+.cabecera-titulo {
+  position: absolute;
+  left: 50%;
+  max-width: 60%;
+  overflow: hidden;
+  transform: translateX(-50%);
+  color: var(--tenue);
+  font-family: var(--fuente-mono);
+  font-size: var(--t-11);
+  line-height: var(--l-11);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* --- Barra de estado --- */
+.barra-estado {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--e-6);
+  height: var(--alto-barra-estado);
+  /* Un texto largo no debe ensanchar la columna del panel, que es `1fr`. */
+  contain: inline-size;
+  padding: 0 var(--e-4);
+  color: var(--tenue);
+  font-family: var(--fuente-mono);
+  font-size: var(--t-11);
+  font-variant-numeric: tabular-nums;
+  line-height: var(--l-11);
+  white-space: nowrap;
+}
+.barra-estado-lado {
+  display: flex;
+  align-items: center;
+  gap: var(--e-2);
+  min-width: 0;
+}
+.barra-estado-lado:not(:last-child) {
+  overflow: hidden;
+}
+.barra-estado-lado:last-child {
+  flex: none;
+}
+/* Hasta donde puede llegar la búsqueda, que ocupa el resto de esta línea. */
+.barra-estado-lado:last-child:not(:empty) {
+  anchor-name: --estado-ocupado;
+}
+/* Un aviso ocupa el sitio de los segmentos; vacío no se nota. */
+.barra-estado-aviso {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--texto);
+  text-overflow: ellipsis;
+}
+.barra-estado-aviso:empty {
+  position: absolute;
+}
+/* Con la búsqueda abierta se pone a la derecha, donde ella no llega. */
+.panel-terminal:has(.panel-caja:not(.panel-sin-foco) .barra-busqueda) .barra-estado-aviso:not(:empty) {
+  flex: 0 1 auto;
+  max-width: 50%;
+  margin-left: auto;
+  anchor-name: --estado-ocupado;
+}
+.panel-terminal:has(.panel-caja:not(.panel-sin-foco) .barra-busqueda)
+  .barra-estado-aviso:not(:empty)
+  ~ .barra-estado-lado:last-child {
+  anchor-name: none;
+}
+.segmento {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--e-1);
+  height: var(--alto-barra-estado);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--tenue);
+  font: inherit;
+  cursor: default;
+}
+/* Los textos de largo libre ceden primero; el resultado y el código no se cortan. */
+.segmento[data-segmento='directorio'],
+.segmento[data-segmento='modelo'],
+.segmento[data-segmento='rama'] {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+.segmento-valor {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  animation: segmento-cambio var(--dur-2) var(--curva-estandar);
+}
+@keyframes segmento-cambio {
+  from {
+    opacity: 0.4;
+  }
+}
+.segmento-principal {
+  color: var(--texto);
+}
+/* Alguien te necesita: el punto lo distingue de un contador. */
+.segmento[data-segmento='atencion']::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentcolor;
+}
+button.segmento:hover {
+  color: var(--texto);
+}
+button.segmento:focus-visible {
+  outline-offset: -2px;
+}
+.segmento-separador {
+  flex: none;
+  color: var(--tenue);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .segmento-valor {
+    animation: none;
+  }
+}

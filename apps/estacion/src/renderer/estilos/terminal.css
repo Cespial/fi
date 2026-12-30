@@ -1,0 +1,77 @@
+/* El envoltorio ocupa el panel entero y sirve de referencia para anclar la
+   barra de búsqueda encima del terminal. */
+.terminal-wrap {
+  position: absolute;
+  inset: 0;
+  /* Se monta una vista por terminal: el fundido marca el cambio de una a otra. */
+  animation: terminal-cambia var(--dur-1) var(--curva-estandar);
+}
+@keyframes terminal-cambia {
+  from {
+    opacity: 0.6;
+  }
+}
+.terminal-wrap[hidden] {
+  display: none;
+}
+/* Con opacidad, no con `visibility`: lo invisible no puede recibir el foco. */
+.terminal-wrap.ajustando .xterm {
+  opacity: 0;
+}
+
+/* Lo que no sale de la paleta (256 colores, color directo) pasa a gris con el
+   filtro de index.html, que conserva la luminancia: el contraste que xterm
+   asegura en color es el que se ve. `grayscale()` no: dejaba el rojo puro en 3:1. */
+:root:not([data-color='true']) .terminal-host {
+  filter: url('#fi-gris');
+}
+
+/* OJO: es inset, no padding. El FitAddon mide la caja del host CON su padding
+   (box-sizing: border-box), calcula una fila de más y la última línea queda
+   guillotinada bajo el borde. Con inset, la caja medida ES el área útil. */
+.terminal-host {
+  position: absolute;
+  inset: var(--e-1) var(--e-4) var(--e-2);
+  /* Las decoraciones de xterm traen su propio z-index. */
+  isolation: isolate;
+}
+
+/* Solo aparece si engancharse tarda: en lo normal son unos milisegundos y una
+   barra fugaz sería ruido. */
+.terminal-conectando {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 1;
+  animation: terminal-aparecer var(--dur-2) var(--curva-salida) var(--dur-3) backwards;
+}
+
+/* --- Bloques por comando (pintor-bloques.ts) --- */
+.bloque-barra-fallo {
+  position: absolute;
+  left: -10px;
+  width: 2px;
+  /* Recorta el relleno: dos fallos seguidos no se leen como una sola barra. */
+  padding-block: 3px;
+  background: var(--texto) content-box;
+  pointer-events: none;
+}
+.bloque-barra-fallo.bloque-nuevo {
+  animation: terminal-aparecer var(--dur-2) var(--curva-salida);
+}
+/* Al volver de una pantalla alterna no asoman ni un fotograma sobre la TUI. */
+.en-alterna .bloque-barra-fallo {
+  display: none;
+}
+
+@keyframes terminal-aparecer {
+  from {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .terminal-wrap,
+  .terminal-conectando,
+  .bloque-nuevo {
+    animation: none !important;
+  }
+}
