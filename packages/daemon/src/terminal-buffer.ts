@@ -147,6 +147,8 @@ function leerMarca(datos: string): SenalPty | null {
   return { tipo: 'marca', marca: 'D', exit: codigo <= 255 ? codigo : null }
 }
 
+const ENTRE_DETECCIONES_MS = 1_000
+
 /** OSC 9: `4;…` es una barra de progreso (ConEmu); lo demás, un aviso cuyo texto no se guarda. */
 function leerOsc9(datos: string): SenalPty | null {
   if (!datos.startsWith('4;')) return { tipo: 'aviso' }
@@ -163,6 +165,7 @@ export class TerminalBuffer {
   #promptListeners = new Set<() => void>()
   #senalListeners = new Set<(senal: SenalPty) => void>()
   #programas = new RegistrosPrograma()
+  #ultimaDeteccion = Number.NEGATIVE_INFINITY
   /** Posición del cursor al llegar la última marca de prompt, hasta que se dibuja. */
   #marcaDePrompt: { x: number; y: number } | null = null
 
@@ -196,7 +199,7 @@ export class TerminalBuffer {
       return true
     })
     this.#terminal.parser.registerOscHandler(7501, (data) => {
-      if (data.trim() === CONSULTA_DE_DETECCION) this.#responder(RESPUESTA_DE_DETECCION, true)
+      if (data.trim() === CONSULTA_DE_DETECCION) this.#contestarDeteccion()
       else if (this.#programas.aplicar(data)) {
         this.#emitirSenal({ tipo: 'programa', resumen: this.#programas.resumen() })
       }
@@ -318,6 +321,14 @@ export class TerminalBuffer {
 
   #emitirSenal(senal: SenalPty | null): void {
     if (senal !== null) for (const listener of this.#senalListeners) listener(senal)
+  }
+
+  /** Una por segundo: un programa pregunta al empezar; un archivo lleno de consultas, miles de veces. */
+  #contestarDeteccion(): void {
+    const ahora = performance.now()
+    if (ahora - this.#ultimaDeteccion < ENTRE_DETECCIONES_MS) return
+    this.#ultimaDeteccion = ahora
+    this.#responder(RESPUESTA_DE_DETECCION, true)
   }
 
   #responder(data: string, propia: boolean): void {

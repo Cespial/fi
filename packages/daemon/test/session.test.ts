@@ -392,3 +392,37 @@ test.each([false, true])(
     session.dispose()
   },
 )
+
+test.each([
+  ['OSC 7501, sin visor', '\\033]7501;?\\007', false],
+  ['OSC 7501, con visor', '\\033]7501;?\\007', true],
+  ['DA', '\\033[c', false],
+  ['DSR', '\\033[6n', false],
+])('un archivo lleno de consultas no mata la sesión ni la llena de respuestas: %s', async (_caso, consulta, visor) => {
+  // Con un tope pequeño, 4.000 consultas hacen lo que un archivo de megas con el normal.
+  const command = `stty raw -echo; perl -e 'print "${consulta}" x 4000'; echo FIN-$((1+1)); sleep 30`
+  const session = new Session(options({ command, maxPendingInputBytes: 20 * 1024 }))
+  if (visor) session.onOutput(() => {})
+  await vi.waitFor(async () => expect(await session.snapshot()).toContain('FIN-2'), { timeout: 10_000 })
+  expect(session.viva).toBe(true)
+  expect(session.pendingInputBytes()).toBeLessThanOrEqual(16 * 1024)
+  // Y sigue admitiendo lo que escriba el usuario.
+  expect(() => session.write('x'.repeat(1024))).not.toThrow()
+  session.dispose()
+})
+
+test.each(['\x1b[?1;2c', '\x1b[24;80R', '\x1b[?2026;2$y', '\x1b]11;rgb:0000/0000/0000\x1b\\', '\x1bP1$r0m\x1b\\'])(
+  'las respuestas del visor tampoco la matan: %j',
+  async (respuesta) => {
+    const session = new Session(
+      options({ command: 'stty raw -echo; echo LISTO-$((1+1)); sleep 30', maxPendingInputBytes: 20 * 1024 }),
+    )
+    await vi.waitFor(async () => expect(await session.snapshot()).toContain('LISTO-2'), { timeout: 10_000 })
+    for (let i = 0; i < 6_000; i++) session.write(i % 2 === 0 ? respuesta : Buffer.from(respuesta))
+    expect(session.viva).toBe(true)
+    expect(session.pendingInputBytes()).toBeLessThanOrEqual(16 * 1024)
+    // Un pegado también empieza por ESC, y ese no se descarta en silencio.
+    expect(() => session.write(`\x1b[200~${'x'.repeat(20 * 1024)}\x1b[201~`)).toThrow(/backlog PTY/)
+    session.dispose()
+  },
+)

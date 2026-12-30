@@ -48,6 +48,20 @@ function esRespuestaAutomatica(data: string | Uint8Array): boolean {
   return inicio === '\x1b[' || inicio === '\x1b]' || inicio === '\x1bP'
 }
 
+/**
+ * Lo que el xterm del visor contesta a una consulta (DA, DSR, DECRQM, colores,
+ * DECRQSS). Más estricto que `esRespuestaAutomatica`, porque puede descartarse:
+ * un pegado y las flechas también empiezan por `ESC [`.
+ */
+function esRespuestaAConsulta(data: string | Uint8Array): boolean {
+  if (data.length > 256) return false
+  const texto = typeof data === 'string' ? data : Buffer.from(data).toString('latin1')
+  // eslint-disable-next-line no-control-regex -- son secuencias de control.
+  return /^\x1b(?:\[[?>]?[\d;]*(?:[cnR]|\$y)|\](?:4|1[0-2]);[^\x07\x1b]*(?:\x07|\x1b\\)|P[01]\$r[^\x1b]*\x1b\\)$/.test(
+    texto,
+  )
+}
+
 /** Lo que se escribe al ver el primer prompt: el comando con su Enter, o el texto sin enviar. */
 export function lineaInicial(options: Pick<SessionOptions, 'command' | 'prefill'>): string | null {
   return options.command === null ? (options.prefill ?? null) : `${options.command}\r`
@@ -194,10 +208,9 @@ export class Session {
       const huboVisor = this.#huboVisorPorChunk.length > 0 ? this.#huboVisorPorChunk[0] : this.#outputListeners.size > 0
       if (huboVisor && !propia) return
       try {
-        this.#pty.write(data)
+        this.#pty.responder(data)
       } catch (error) {
-        // PtyHost ya mata la sesión al perder el contrato de drain o exceder
-        // su backlog. La respuesta automática nace de un callback de xterm:
+        // PtyHost ya mata la sesión al perder el contrato de drain. La respuesta automática nace de un callback de xterm:
         // dejarla escapar tumbaría el daemon completo.
         console.warn(`estacion: se cerró una PTY al responder al terminal: ${(error as Error).message}`)
       }
@@ -322,6 +335,7 @@ export class Session {
   }
 
   write(data: string | Uint8Array): void {
+    if (esRespuestaAConsulta(data)) return this.#pty.responder(data)
     if (data.length > 0 && !esRespuestaAutomatica(data)) {
       this.recibirSenal({ tipo: 'entrada', clase: claseDeEntrada(data) })
     }
