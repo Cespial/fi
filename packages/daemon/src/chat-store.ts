@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite'
 import { createHash, randomBytes } from 'node:crypto'
-import { constants, createReadStream, type Stats } from 'node:fs'
+import { constants, type Stats } from 'node:fs'
 import { chmod, lstat, mkdir, open, readFile, readdir, realpath, rename, unlink } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { homedir } from 'node:os'
@@ -635,7 +635,6 @@ async function streamLegacyLines(
     await handle.close()
     throw new Error(`${file} no es un archivo legacy privado y seguro`)
   }
-  const input = createReadStream(path, { fd: handle.fd, autoClose: false, highWaterMark: 64 * 1024 })
   const digest = createHash('sha256')
   let bytes = 0
   let lineNumber = 0
@@ -668,8 +667,11 @@ async function streamLegacyLines(
   }
 
   try {
-    for await (const raw of input) {
-      const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(raw)
+    for (;;) {
+      // Un buffer por vuelta: `pending` conserva trozos de los anteriores.
+      const { bytesRead, buffer } = await handle.read(Buffer.allocUnsafe(64 * 1024), 0, 64 * 1024, null)
+      if (bytesRead === 0) break
+      const chunk = buffer.subarray(0, bytesRead)
       bytes += chunk.length
       if (bytes > MAX_LEGACY_FILE_BYTES) throw new Error(`${file} excede el límite seguro de migración`)
       digest.update(chunk)
@@ -689,10 +691,9 @@ async function streamLegacyLines(
     if (pendingBytes > 0) emit()
     return { file, bytes, sha256: digest.digest('hex') }
   } finally {
-    // El iterador async destruye el stream al salir por error. En Node 22 eso
-    // puede cerrar también el FileHandle aunque `autoClose` sea falso; cerrar
-    // de nuevo produciría EBADF y ocultaría la causa original.
-    if (handle.fd >= 0) await handle.close()
+    // Se lee con el propio handle, sin un stream sobre su número: al fallar, el
+    // stream lo cerraba también y el segundo cierre podía caer en otro archivo.
+    await handle.close()
   }
 }
 
