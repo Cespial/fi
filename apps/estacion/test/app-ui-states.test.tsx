@@ -359,7 +359,11 @@ describe('App: estados integrados de producto', () => {
     fireEvent.click(purge)
     expect(await screen.findByRole('alert')).toHaveTextContent('Purgar datos legacy recuperables: ')
     expect(screen.getByText(/2 fragmentos sin chat visible/)).toBeInTheDocument()
-    fireEvent.mouseDown(document.body)
+    // La barra empieza a escuchar justo después de pintar el error: un solo clic puede adelantarse.
+    await waitFor(() => {
+      fireEvent.mouseDown(document.body)
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    })
 
     fireEvent.click(screen.getByRole('button', { name: 'Purgar datos recuperables' }))
     expect(await screen.findByText(/se purgaron físicamente/)).toBeInTheDocument()
