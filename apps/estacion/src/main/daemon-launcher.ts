@@ -22,7 +22,8 @@ import { version } from '../../package.json'
 import { carpetaDeEstacion } from './migracion-fi.js'
 import { cerrarDaemon } from './relevo-daemon.js'
 
-const STARTUP_TIMEOUT_MS = 10_000
+/** Más que lo que el daemon se da para su bloqueo de instancia. */
+const STARTUP_TIMEOUT_MS = 20_000
 const POLL_MS = 150
 const DAEMON_LOG_MAX_BYTES = 2 * 1024 * 1024
 const DAEMON_LOG_BACKUPS = 3

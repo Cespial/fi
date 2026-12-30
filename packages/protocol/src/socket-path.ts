@@ -8,7 +8,9 @@ import { dirname, join } from 'node:path'
 import { PROTOCOL_MAJOR } from './version.js'
 
 const PROBE_TIMEOUT_MS = 500
-const LOCK_COMMAND_TIMEOUT_MS = 2_000
+/** Lanzar el proceso del bloqueo tarda segundos con el Mac muy cargado; si lo tiene otro, contesta enseguida. */
+const ADQUIRIR_LOCK_MS = 10_000
+const SOLTAR_LOCK_MS = 2_000
 const TOKEN_PATTERN = /^[0-9a-f]{64}$/
 const TOKEN_FILE = 'installation-token-v1'
 
@@ -173,7 +175,7 @@ export async function acquireDaemonInstanceLock(
       cleanup()
       helper.kill('SIGKILL')
       reject(new Error(`timeout adquiriendo el lock del daemon: ${path}`))
-    }, LOCK_COMMAND_TIMEOUT_MS)
+    }, ADQUIRIR_LOCK_MS)
     const cleanup = () => {
       clearTimeout(timer)
       helper.off('error', onError)
@@ -232,7 +234,7 @@ export async function acquireDaemonInstanceLock(
           const timer = setTimeout(() => {
             helper.kill('SIGKILL')
             reject(new Error(`timeout liberando el lock del daemon: ${path}`))
-          }, LOCK_COMMAND_TIMEOUT_MS)
+          }, SOLTAR_LOCK_MS)
           helper.once('error', (error) => {
             clearTimeout(timer)
             reject(error)
