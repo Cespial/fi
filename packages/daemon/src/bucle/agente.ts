@@ -36,10 +36,11 @@ export interface FalloAnterior {
 }
 
 export function encargoDeVuelta(
-  bucle: { encargo: string; verificar: string; vueltas: number },
+  bucle: { encargo: string; verificar: string | null; vueltas: number },
   vuelta: number,
   fallo: FalloAnterior | null,
 ): string {
+  if (bucle.verificar === null) return `${bucle.encargo}\n`
   const base = `${bucle.encargo}\n\nAl terminar se ejecutará en esta carpeta: ${bucle.verificar}\n`
   if (fallo === null) return base
   // Una línea igual a la marca de cierre dejaría el resto de la salida fuera de las marcas.

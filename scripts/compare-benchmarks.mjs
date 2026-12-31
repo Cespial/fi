@@ -16,8 +16,6 @@ const baselineNodeMajor = /^v(\d+)/.exec(baseline.environment?.node ?? '')?.[1]
 const currentNodeMajor = /^v(\d+)/.exec(current.environment?.node ?? '')?.[1]
 if (baselineNodeMajor !== currentNodeMajor) throw new Error('resultados no comparables: cambió el major de Node')
 
-const medianLimit = 1 + (baseline.thresholds?.medianRegressionPercent ?? 10) / 100
-const p95Limit = 1 + (baseline.thresholds?.p95RegressionPercent ?? 15) / 100
 const failures = []
 
 for (const [name, expected] of Object.entries(baseline.metrics ?? {})) {
@@ -36,6 +34,9 @@ for (const [name, expected] of Object.entries(baseline.metrics ?? {})) {
     failures.push(`${name}: estadísticas ausentes, no finitas o no positivas`)
     continue
   }
+  const thresholds = expected.thresholds ?? baseline.thresholds
+  const medianLimit = 1 + (thresholds?.medianRegressionPercent ?? 10) / 100
+  const p95Limit = 1 + (thresholds?.p95RegressionPercent ?? 15) / 100
   const medianRatio = actual.median / expected.median
   const p95Ratio = actual.p95 / expected.p95
   const status = medianRatio > medianLimit || p95Ratio > p95Limit ? 'FAIL' : 'PASS'

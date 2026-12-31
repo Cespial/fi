@@ -1,4 +1,4 @@
-import type { ChatInfo, EstadoChat, SessionAttention, SessionInfo } from '@estacion/protocol'
+import type { SessionAttention, SessionInfo } from '@estacion/protocol'
 import { esRemoto } from '@estacion/protocol/proyectos'
 import type { Lanzamiento } from './agentes.js'
 import type { EstadoBloques } from './bloques-store.js'
@@ -29,15 +29,15 @@ export interface ContextoEstado {
     /** Rama de Git de su carpeta, o el commit corto. */
     rama?: string | null
   } | null
-  chat: { info: ChatInfo; runtimeName: string; uso: { totales: number; ventana: number } | null } | null
   onAbrirAgentes: () => void
   onCopiarRuta: (ruta: string) => void
   /** Las terminales que no están a la vista; ausente o `null` = el daemon no informa. */
   atencion?: OtrasTerminales | null
-  onSiguienteAtencion?: () => void
   /** Lo que dejaron las rutinas sin ver. */
   pendientes?: number
-  onAbrirBandeja?: () => void
+  onAbrirMesa?: () => void
+  /** Clic en quien te necesita. */
+  onAtencion?: () => void
   /** Lo que se descartó de `config.json`; se lee entero en el `title` o con un clic. */
   avisosConfig?: readonly string[]
   onVerAvisosConfig?: () => void
@@ -56,12 +56,6 @@ interface OtrasTerminales {
 /** Con «te necesita» detrás, lo que cabe en la ventana más estrecha. */
 const MAX_NOMBRE = 28
 
-export const ESTADO_CHAT_ACCESIBLE: Record<EstadoChat, string> = {
-  working: 'trabajando',
-  'needs-approval': 'necesita aprobación',
-  waiting: 'en espera',
-}
-
 export function textoDeSalida(exitCode: number | null): string {
   return exitCode === null || exitCode === 0 ? 'cerró' : `cerró · código ${exitCode}`
 }
@@ -73,7 +67,7 @@ function segmentoOtras({ necesitan, nombre }: OtrasTerminales, onClick?: () => v
     id: 'atencion',
     texto:
       necesitan === 1 ? `${textoVisible(nombre ?? '', MAX_NOMBRE) || '1'} te necesita` : `${necesitan} te necesitan`,
-    titulo: 'Ir a la siguiente (⌘U)',
+    titulo: 'Verlo en la mesa (⌘U)',
     principal: true,
     ...(onClick && { onClick }),
   }
@@ -132,39 +126,19 @@ function segmentosDeTerminal(terminal: NonNullable<ContextoEstado['terminal']>, 
   return segmentos
 }
 
-function segmentosDeChat({ info, runtimeName, uso }: NonNullable<ContextoEstado['chat']>): SegmentoEstado[] {
-  const segmentos: SegmentoEstado[] = [
-    { id: 'agente', texto: runtimeName, principal: true },
-    { id: 'perfil', texto: info.profile, titulo: 'Perfil de seguridad' },
-    { id: 'estado', texto: ESTADO_CHAT_ACCESIBLE[info.estado], principal: info.estado === 'needs-approval' },
-  ]
-  if (info.worktree !== null) {
-    segmentos.push({ id: 'rama', texto: info.worktree.branch, titulo: 'Rama del worktree' })
-  }
-  if (uso !== null && uso.ventana > 0) {
-    segmentos.push({
-      id: 'contexto',
-      texto: `${Math.round((uso.totales / uso.ventana) * 100)} %`,
-      titulo: 'Contexto usado',
-    })
-  }
-  return segmentos
-}
-
 export function segmentosDeEstado(ctx: ContextoEstado): { izquierda: SegmentoEstado[]; derecha: SegmentoEstado[] } {
-  const izquierda =
-    ctx.terminal !== null ? segmentosDeTerminal(ctx.terminal, ctx) : ctx.chat !== null ? segmentosDeChat(ctx.chat) : []
+  const izquierda = ctx.terminal === null ? [] : segmentosDeTerminal(ctx.terminal, ctx)
   const derecha: SegmentoEstado[] = []
   if (ctx.dictando) derecha.push({ id: 'dictado', texto: 'dictando', titulo: 'Esc lo cancela', principal: true })
-  const otras = ctx.atencion ? segmentoOtras(ctx.atencion, ctx.onSiguienteAtencion) : null
+  const otras = ctx.atencion ? segmentoOtras(ctx.atencion, ctx.onAtencion) : null
   if (otras !== null) derecha.push(otras)
   if (ctx.pendientes) {
     derecha.push({
-      id: 'bandeja',
+      id: 'pendientes',
       texto: ctx.pendientes === 1 ? '1 pendiente' : `${ctx.pendientes} pendientes`,
-      titulo: 'Abrir la bandeja',
+      titulo: 'Abrir la mesa (⌘U)',
       principal: true,
-      ...(ctx.onAbrirBandeja && { onClick: ctx.onAbrirBandeja }),
+      ...(ctx.onAbrirMesa && { onClick: ctx.onAbrirMesa }),
     })
   }
   const avisos = ctx.avisosConfig ?? []

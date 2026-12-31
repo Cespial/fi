@@ -30,7 +30,20 @@ function cspProduccionPlugin() {
 }
 
 export default defineConfig({
-  main: { plugins: [externalizeDepsPlugin({ exclude: paquetesDelMonorepo })] },
+  main: {
+    plugins: [externalizeDepsPlugin({ exclude: paquetesDelMonorepo })],
+    build: {
+      rollupOptions: {
+        input: {
+          index: 'src/main/index.ts',
+          // Un hilo aparte: se carga por su archivo.
+          conversaciones: 'src/main/conversaciones/trabajador.ts',
+          // Un proceso aparte, por lo mismo.
+          encargos: 'src/main/encargos/proceso.ts',
+        },
+      },
+    },
+  },
   preload: {
     plugins: [externalizeDepsPlugin({ exclude: paquetesDelMonorepo })],
     build: {

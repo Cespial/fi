@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
 import { MAX_TEXTO_TERMINAL } from '../src/shared/ipc-seguro.js'
-import { avisoParaPegado, motivoPegadoRechazado, pegarConConfirmacion } from '../src/shared/pegado-seguro.js'
+import {
+  avisoParaPegado,
+  motivoPegadoRechazado,
+  pegarConConfirmacion,
+  textoParaAgente,
+} from '../src/shared/pegado-seguro.js'
 
 describe('avisoParaPegado', () => {
   it('no interrumpe el pegado de una sola línea', () => {
@@ -17,7 +22,7 @@ describe('avisoParaPegado', () => {
 
   it('hace visibles controles y marcas bidireccionales en la vista', () => {
     const aviso = avisoParaPegado('echo ok\nrm\u202E -rf /\u0007')
-    expect(aviso?.mensaje).toContain('\\u202e')
+    expect(aviso?.mensaje).toContain('rm⟨U+202E⟩ -rf')
     expect(aviso?.mensaje).toContain('�')
   })
 
@@ -58,6 +63,54 @@ describe('pegarConConfirmacion', () => {
     expect(motivoPegadoRechazado(texto)).toContain('1 MiB')
     expect(pegarConConfirmacion(texto, pegar, () => true)).toBe(false)
     expect(pegar).not.toHaveBeenCalled()
+  })
+})
+
+const ESCONDIDOS = {
+  etiquetas: 'hola\u{e0069}\u{e0067}',
+  bidi: 'rm \u202efdp.txt',
+  'ancho cero': 'git\u200b status',
+  'selectores raros': 'hola\u{e0100}\u{e0101}',
+  'bandera con cola': '\u{1f3f4}\u{e0068}\u{e0069}',
+}
+const NORMALES = [
+  '¿Qué pasó, señor Núñez? «Ya quedó» — 100 % … €',
+  'café con tilde suelta: cafe\u0301',
+  '👩‍💻 👩🏽‍💻 👨‍👩‍👧‍👦 🏳️‍🌈 🇨🇴 1️⃣ ❤️ ☎︎ 👍🏿 🏴\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}',
+  'columna\tcon tabulador',
+]
+
+describe('texto invisible', () => {
+  it.each(Object.entries(ESCONDIDOS))(
+    '%s: en una sola línea también se avisa, con la marca a la vista',
+    (_que, texto) => {
+      const mensaje = avisoParaPegado(texto)?.mensaje
+      expect(mensaje).toContain('caracteres invisibles')
+      expect(mensaje).toMatch(/⟨U\+[0-9A-F]{4,6}⟩/)
+      const pegar = vi.fn()
+      expect(pegarConConfirmacion(texto, pegar, () => false)).toBe(false)
+      expect(pegar).not.toHaveBeenCalled()
+      expect(textoParaAgente(texto)).not.toMatch(/\p{Cf}|\p{Variation_Selector}/u)
+    },
+  )
+
+  it.each(NORMALES)('«%s» ni avisa ni cambia', (texto) => {
+    expect(avisoParaPegado(texto)).toBeNull()
+    expect(textoParaAgente(texto)).toBe(texto)
+  })
+
+  it('entre varias líneas se dicen las dos cosas', () => {
+    const mensaje = avisoParaPegado('uno\r\ndos\u200b')?.mensaje
+    expect(mensaje).toContain('¿Pegar 2 líneas')
+    expect(mensaje).toContain('puede ejecutar comandos')
+    expect(mensaje).toContain('dos⟨U+200B⟩')
+  })
+
+  it('un pegado enorme no tarda', () => {
+    const texto = 'á👩‍💻 texto '.repeat(40_000) + '\u200b'
+    const antes = performance.now()
+    expect(avisoParaPegado(texto)).not.toBeNull()
+    expect(performance.now() - antes).toBeLessThan(2_000)
   })
 })
 

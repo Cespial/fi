@@ -14,9 +14,6 @@
 .sidebar > :not(.sidebar-resize) {
   min-width: calc(var(--ancho-sidebar) - 1px);
 }
-.sidebar > .privacidad-legacy {
-  min-width: calc(var(--ancho-sidebar) - 1px - 2 * var(--e-2));
-}
 /* A 0px de ancho el borde seguiría pintando una línea junto a la terminal. */
 .layout.sidebar-oculta .sidebar {
   border-right-width: 0;
@@ -67,32 +64,6 @@
   -webkit-app-region: no-drag;
 }
 
-/* --- Acciones --- */
-.accion-lateral {
-  display: flex;
-  align-items: center;
-  gap: var(--e-2);
-  height: var(--alto-fila);
-  padding: 0 var(--e-4);
-  border: 0;
-  background: transparent;
-  color: var(--tenue);
-  font: inherit;
-  text-align: left;
-  cursor: default;
-}
-.accion-lateral > span {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.accion-lateral:hover {
-  color: var(--texto);
-}
-.accion-lateral:focus-visible,
-.seccion-toggle:focus-visible,
 .sesion-seleccionar:focus-visible {
   outline-offset: -2px;
 }
@@ -108,70 +79,6 @@
 .sidebar-seccion-terminales {
   margin-top: calc(var(--e-1) - var(--media-fila));
 }
-/* Con chats debajo, las terminales no les quitan más de la mitad. */
-.sidebar-seccion-terminales:has(+ .sidebar-seccion) {
-  flex-shrink: 0;
-  max-height: 50%;
-  padding-bottom: var(--e-2);
-}
-.seccion-cabecera {
-  display: flex;
-  flex: none;
-  align-items: center;
-  justify-content: space-between;
-  height: 24px;
-  padding: 0 var(--e-3);
-  color: var(--tenue);
-  font-size: var(--t-11);
-  line-height: var(--l-11);
-}
-.seccion-toggle {
-  display: inline-flex;
-  min-width: 0;
-  align-items: center;
-  gap: var(--e-1);
-  border: 0;
-  background: transparent;
-  color: inherit;
-  padding: 0 var(--e-1);
-  font: inherit;
-  cursor: default;
-}
-.seccion-toggle:hover {
-  color: var(--texto);
-}
-.chevron-seccion {
-  transition: transform var(--dur-1) var(--curva-estandar);
-}
-.seccion-toggle[aria-expanded='false'] .chevron-seccion {
-  transform: rotate(-90deg);
-}
-.contador {
-  font-weight: var(--peso-normal);
-  font-variant-numeric: tabular-nums;
-}
-.cabecera-acciones {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--e-2);
-}
-.selector-orden,
-.atajo-aprobaciones {
-  border: 0;
-  background: transparent;
-  color: inherit;
-  padding: 0 var(--e-1);
-  font: inherit;
-  cursor: default;
-}
-.atajo-aprobaciones {
-  color: var(--texto);
-  font-variant-numeric: tabular-nums;
-}
-.selector-orden:hover,
-.atajo-aprobaciones:hover {
-  color: var(--texto);
-}
 
 /* --- Listas y filas --- */
 .lista {
@@ -179,27 +86,12 @@
   overflow-y: auto;
   min-height: 0;
 }
-.lista[hidden] {
-  display: none;
-}
 .sidebar-vacio {
   margin: 0;
   padding: var(--media-fila) var(--e-4);
   color: var(--tenue);
   font-size: var(--t-11);
   line-height: var(--l-11);
-}
-.grupo {
-  margin: 0;
-  /* A la altura del icono de las filas (8 de margen + 8 de relleno). */
-  padding: var(--e-2) var(--e-4) var(--e-05);
-  overflow: hidden;
-  color: var(--tenue);
-  font-size: var(--t-11);
-  font-weight: var(--peso-normal);
-  line-height: var(--l-11);
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .sesion {
   --indice: 0;
@@ -213,7 +105,7 @@
 .sesion.activa .nombre {
   font-weight: var(--peso-fuerte);
 }
-/* La lista entra escalonada al mostrar la barra o abrir la sección. */
+/* La lista entra escalonada al mostrar la barra. */
 .layout:not(.sidebar-oculta) .sesion {
   animation: fila-entra var(--dur-2) var(--curva-salida) calc(var(--indice) * var(--escalon)) backwards;
 }
@@ -237,39 +129,6 @@
   cursor: default;
   font: inherit;
   text-align: left;
-}
-.icono-fila {
-  position: relative;
-  flex: none;
-  color: var(--tenue);
-}
-/* Solo se pinta cuando pide o hace algo; en espera, la fila calla. */
-.punto {
-  display: none;
-  position: absolute;
-  right: -1px;
-  bottom: -1px;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-}
-.punto.estado-working {
-  display: block;
-  background: var(--texto);
-  animation: latido var(--dur-latido) ease-in-out infinite;
-}
-.punto.estado-needs-approval {
-  display: block;
-  background: var(--texto);
-}
-@keyframes latido {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.35;
-  }
 }
 .lineas {
   display: flex;
@@ -323,25 +182,6 @@
   color: var(--texto);
 }
 
-/* La hora cede su sitio al botón de cerrar. */
-.cerrar {
-  position: absolute;
-  top: 2px;
-  right: 2px;
-  opacity: 0;
-}
-.sesion:hover .cerrar,
-.sesion:focus-within .cerrar {
-  opacity: 1;
-}
-.sesion[data-chat-id]:hover .sesion-seleccionar,
-.sesion[data-chat-id]:focus-within .sesion-seleccionar {
-  padding-right: var(--e-8);
-}
-.sesion[data-chat-id]:hover .tiempo,
-.sesion[data-chat-id]:focus-within .tiempo {
-  display: none;
-}
 .renombre {
   flex: 1;
   min-width: 0;
@@ -356,28 +196,8 @@
   outline: none;
 }
 
-/* --- Datos legacy --- */
-.privacidad-legacy {
-  flex: none;
-  display: grid;
-  gap: var(--e-1);
-  margin: auto var(--e-2) 0;
-  color: var(--tenue);
-  padding: var(--e-2) var(--e-3);
-  font-size: var(--t-11);
-  line-height: var(--l-11);
-}
-.privacidad-legacy strong {
-  color: var(--texto);
-}
-.privacidad-legacy button {
-  justify-self: start;
-  margin-top: var(--e-1);
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .layout .sesion,
-  .punto.estado-working {
+  .layout .sesion {
     animation: none;
   }
 }
@@ -392,8 +212,7 @@
     background: var(--fondo);
     transition: transform var(--dur-3) var(--curva-salida);
   }
-  .sidebar > :not(.sidebar-resize),
-  .sidebar > .privacidad-legacy {
+  .sidebar > :not(.sidebar-resize) {
     min-width: 0;
   }
   .layout.sidebar-oculta .sidebar {

@@ -28,7 +28,7 @@ system 'stty sane';
 `
 
 test('entre comandos: ⌘↑ y ⌘↓, copiar la salida y repetir al lado', async () => {
-  const estacion = await launchEstacion({ provider: 'fake', zshrc: "PS1='%1~ %% '\n" })
+  const estacion = await launchEstacion({ zshrc: "PS1='%1~ %% '\n" })
   const { electronApp, page, projectRoot } = estacion
   const pantalla = page.locator(`${PANEL} .xterm-accessibility-tree`)
   const teclado = page.locator(`${PANEL} .xterm-helper-textarea`)

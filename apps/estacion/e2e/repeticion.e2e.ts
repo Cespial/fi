@@ -41,7 +41,7 @@ async function mantener(page: Page, tecla: string, veces = 15): Promise<void> {
   }
 }
 async function abrir(): Promise<EstacionE2E> {
-  const estacion = await launchEstacion({ provider: 'fake', zshrc: "PS1='%% '\n", config: CONFIG })
+  const estacion = await launchEstacion({ zshrc: "PS1='%% '\n", config: CONFIG })
   const { electronApp, page, projectRoot } = estacion
   await writeFile(join(projectRoot, 'lector'), LECTOR, { mode: 0o755 })
   await electronApp.evaluate(({ app }) => app.setAccessibilitySupportEnabled(true))

@@ -1,16 +1,7 @@
-import { execFile } from 'node:child_process'
 import { chmod, mkdir, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { promisify } from 'node:util'
 import { expect, type Locator, type Page, test } from '@playwright/test'
 import { CONFIG_POR_DEFECTO } from '../src/shared/config-tipos.js'
-import {
-  PROMPT_ERROR,
-  PROMPT_HERRAMIENTAS,
-  PROMPT_MARKDOWN,
-  PROMPT_PREGUNTA,
-  PROMPT_TRABAJANDO,
-} from './helpers/escenas-capturas.js'
 import { launchEstacion, PANEL, type EstacionE2E, type LaunchEstacionOptions } from './helpers/launch-estacion.js'
 
 /**
@@ -23,7 +14,6 @@ import { launchEstacion, PANEL, type EstacionE2E, type LaunchEstacionOptions } f
  * Los menús contextuales quedan fuera: son NSMenu nativos, no contenido web.
  */
 const DESTINO = process.env.FI_CAPTURAS
-const execFileAsync = promisify(execFile)
 
 test.skip(!DESTINO, 'define FI_CAPTURAS para generar capturas')
 test.describe.configure({ mode: 'default' })
@@ -43,7 +33,7 @@ async function capturar(objetivo: Page | Locator, nombre: string): Promise<void>
 }
 
 async function abrir(opciones: LaunchEstacionOptions = {}): Promise<EstacionE2E> {
-  const estacion = await launchEstacion({ provider: 'fake', ...opciones })
+  const estacion = await launchEstacion({ ...opciones })
   await estacion.electronApp.evaluate(({ BrowserWindow }) => {
     BrowserWindow.getAllWindows()[0]!.setContentSize(1280, 800)
   })
@@ -59,177 +49,11 @@ async function emitir({ electronApp }: EstacionE2E, canal: string, carga: unknow
   )
 }
 
-/** Deja un invoke sin respuesta, para que la pantalla de carga no sea fugaz. */
-async function congelar({ electronApp }: EstacionE2E, canal: string): Promise<void> {
-  await electronApp.evaluate(({ ipcMain }, nombre) => {
-    ipcMain.removeHandler(nombre)
-    ipcMain.handle(nombre, () => new Promise(() => undefined))
-  }, canal)
-}
-
 async function esperarDesconexion(page: Page): Promise<void> {
   await expect(page.getByRole('status', { name: 'Barra de estado' })).toContainText('sin conexión')
 }
 
-const sidebar = (page: Page) => page.getByRole('complementary', { name: 'Chats y terminales' })
-const composer = (page: Page) => page.getByRole('textbox', { name: 'Mensaje al agente' })
-const enviar = (page: Page) => page.getByRole('button', { name: 'Enviar' })
-const transcript = (page: Page) => page.getByRole('log')
-
-/** Las pantallas del chat propio, oculto por defecto, se ven con la barra lateral abierta. */
-async function abrirBorrador(page: Page): Promise<void> {
-  await expect(page.locator(`${PANEL} .terminal-host`)).toBeVisible()
-  const mostrar = page.getByRole('button', { name: 'Mostrar barra lateral' })
-  if (await mostrar.isVisible()) await mostrar.click()
-  await page.getByRole('button', { name: /^Nuevo chat/ }).click()
-  await expect(page.getByLabel('Nuevo chat de agente')).toBeVisible()
-  await page.waitForTimeout(400)
-}
-
-async function crearChat(page: Page, prompt: string): Promise<void> {
-  await page.getByRole('button', { name: /^Nuevo chat/ }).click()
-  await expect(page.getByLabel('Nuevo chat de agente')).toBeVisible()
-  await composer(page).fill(prompt)
-  await expect(enviar(page)).toBeEnabled()
-  await enviar(page).click()
-  await expect(transcript(page).getByText(prompt, { exact: true })).toBeVisible()
-}
-
-async function esperarTurnoCompleto(page: Page): Promise<void> {
-  await expect(transcript(page).getByText('Turno completado.')).toBeVisible()
-}
-
-test('capturas: borrador vacío, carga y error', async () => {
-  const estacion = await abrir({ chatPropio: true })
-  const { page, projectRoot, electronApp } = estacion
-  try {
-    await abrirBorrador(page)
-    await expect(page.getByText(/No hay cambios tracked locales/)).toBeVisible()
-    await capturar(page, '01-vacio')
-
-    await composer(page).fill('Agrega una prueba para la búsqueda vacía\ny corre la suite completa')
-    await expect(enviar(page)).toBeEnabled()
-    await capturar(page, '02-composer-con-texto')
-    await composer(page).fill('')
-
-    await page.getByRole('button', { name: 'Ocultar barra lateral' }).click()
-    await expect(page.getByRole('button', { name: 'Mostrar barra lateral' })).toBeFocused()
-    // La sidebar se anima al ocultarse y la captura debe mostrar el final.
-    await page.waitForTimeout(400)
-    await capturar(page, '03-sidebar-oculta')
-    await page.getByRole('button', { name: 'Mostrar barra lateral' }).click()
-
-    // El selector de carpetas es nativo: se responde con un directorio sin Git.
-    const sinGit = join(projectRoot, '..', 'sin-git')
-    await mkdir(sinGit, { recursive: true })
-    await electronApp.evaluate(({ dialog }, ruta) => {
-      dialog.showOpenDialog = () => Promise.resolve({ canceled: false, filePaths: [ruta] })
-    }, sinGit)
-    await page.getByRole('button', { name: /Elegir proyecto/ }).click()
-    await expect(page.getByRole('button', { name: 'Reintentar inspección' })).toBeVisible()
-    await capturar(page, '04-error-proyecto-sin-git')
-
-    await emitir(estacion, 'estacion:error', {
-      message: 'El daemon rechazó la operación porque la sesión ya no existe.',
-      code: null,
-      retryable: true,
-    })
-    await expect(page.getByRole('alert').filter({ hasText: 'El daemon rechazó la operación' })).toBeVisible()
-    await capturar(page, '05-error-operacion')
-
-    await page.reload({ waitUntil: 'domcontentloaded' })
-    await abrirBorrador(page)
-    await expect(page.getByText(/No hay cambios tracked locales/)).toBeVisible()
-    await emitir(estacion, 'estacion:status', 'disconnected')
-    await esperarDesconexion(page)
-    await capturar(page, '06-error-sin-conexion')
-
-    await congelar(estacion, 'estacion:worktree-source-inspect')
-    await page.reload({ waitUntil: 'domcontentloaded' })
-    await abrirBorrador(page)
-    await expect(page.getByRole('status').filter({ hasText: 'Revisando el estado Git' })).toBeVisible()
-    await capturar(page, '07-carga-inspeccion-git')
-
-    await congelar(estacion, 'estacion:runtime-probe')
-    await page.reload({ waitUntil: 'domcontentloaded' })
-    await abrirBorrador(page)
-    await expect(page.getByRole('status').filter({ hasText: 'Comprobando disponibilidad' })).toBeVisible()
-    await capturar(page, '08-carga-runtime')
-  } finally {
-    await estacion.close()
-  }
-})
-
-test('capturas: chats, herramientas, aprobación y diff', async () => {
-  test.setTimeout(120_000)
-  const estacion = await abrir({ chatPropio: true })
-  const { page, projectRoot } = estacion
-  try {
-    await abrirBorrador(page)
-    await crearChat(page, PROMPT_MARKDOWN)
-    await esperarTurnoCompleto(page)
-    // Con el transcript anclado al final, el inicio queda fuera de la vista.
-    await transcript(page).evaluate((nodo) => nodo.scrollTo({ top: 0 }))
-    await capturar(page, '10-chat-markdown-inicio')
-    await transcript(page).evaluate((nodo) => nodo.scrollTo({ top: nodo.scrollHeight }))
-    await capturar(page, '11-chat-markdown-final')
-
-    await crearChat(page, PROMPT_ERROR)
-    await expect(transcript(page).getByRole('alert').filter({ hasText: 'Error del runtime.' })).toBeVisible()
-    await capturar(page, '12-chat-error-runtime')
-
-    await crearChat(page, PROMPT_PREGUNTA)
-    await expect(page.getByRole('group', { name: /Pregunta del agente/ })).toBeVisible()
-    await capturar(page, '13-chat-pregunta')
-
-    await crearChat(page, PROMPT_TRABAJANDO)
-    await expect(page.getByRole('button', { name: 'Detener' })).toBeVisible()
-    await expect(transcript(page).getByText(/agrupo los cambios por área/)).toBeVisible()
-    await capturar(page, '14-chat-trabajando')
-
-    await crearChat(page, PROMPT_HERRAMIENTAS)
-    const aprobacion = page.getByRole('group', { name: 'Solicitud de aprobación: Volver a correr las pruebas' })
-    await expect(aprobacion).toBeVisible()
-    await capturar(page, '15-chat-aprobacion')
-    await transcript(page).evaluate((nodo) => nodo.scrollTo({ top: 0 }))
-    await capturar(page, '16-chat-herramientas')
-    await transcript(page).getByText('Ver detalle del resultado').first().click()
-    await capturar(page, '17-chat-herramienta-detalle')
-
-    // Reúne en la lista chats en espera, trabajando y con aprobación pendiente.
-    await capturar(sidebar(page), '18-sidebar-chats')
-
-    await page.getByRole('button', { name: 'Permitir una vez' }).click()
-    await esperarTurnoCompleto(page)
-    await expect(page.getByRole('region', { name: 'Bash: Completada' })).toBeVisible()
-    await transcript(page).evaluate((nodo) => nodo.scrollTo({ top: nodo.scrollHeight }))
-    await capturar(page, '19-chat-aprobado')
-
-    // El provider falso no toca disco: el cambio que revisa el diff se escribe aquí.
-    const { stdout } = await execFileAsync('/usr/bin/git', ['-C', projectRoot, 'worktree', 'list', '--porcelain'])
-    const worktrees = [...stdout.matchAll(/^worktree (.+)$/gm)].map(([, ruta]) => ruta!).slice(1)
-    expect(worktrees.length).toBeGreaterThan(0)
-    for (const ruta of worktrees) {
-      await writeFile(
-        join(ruta, 'README.md'),
-        '# Proyecto con búsqueda\n\nLa barra de búsqueda no muestra un contador sin texto.\n\n- `npx vitest run` corre la suite.\n',
-      )
-    }
-    await page.getByRole('button', { name: 'Revisar cambios del worktree' }).click()
-    const dialogo = page.getByRole('dialog', { name: 'Cambios del worktree' })
-    await expect(dialogo.getByRole('region', { name: 'Patch del worktree' })).toBeVisible()
-    await capturar(page, '20-dialogo-diff')
-    await dialogo.getByRole('button', { name: 'Cerrar revisión de cambios' }).click()
-    await expect(dialogo).toHaveCount(0)
-
-    await congelar(estacion, 'estacion:worktree-diff')
-    await page.getByRole('button', { name: 'Revisar cambios del worktree' }).click()
-    await expect(dialogo.getByRole('status')).toBeVisible()
-    await capturar(page, '21-dialogo-diff-cargando')
-  } finally {
-    await estacion.close()
-  }
-})
+const sidebar = (page: Page) => page.getByRole('complementary', { name: 'Barra lateral' })
 
 // Un prompt neutro evita que usuario y equipo salgan en las capturas, y un PATH
 // cerrado garantiza que `claude` sea el guion del HOME aislado y no la CLI real.

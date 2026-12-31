@@ -8,56 +8,18 @@ import {
   encodeControl as encodeFrame,
   encodeData,
   FrameDecoder,
+  MINOR_INTENTOS,
   MAX_PTY_SNAPSHOT_BYTES,
   MAX_PTY_SNAPSHOT_CHUNK_BYTES,
   MAX_PTY_SNAPSHOT_CHUNKS,
-  MAX_TRANSCRIPT_PAGE_BYTES,
-  MAX_TRANSCRIPT_PAGE_EVENTS,
   PROTOCOL_MAJOR,
   PROTOCOL_MINOR,
-  type ChatEvent,
-  type ChatInfo,
   type ProtocolCapability,
   type SessionInfo,
 } from '@estacion/protocol'
-import type { AgentAdapter, TurnoOpciones } from '@estacion/daemon/agent-adapter'
-import { AgentHost } from '@estacion/daemon/agent-runtime'
-import { ChatManager } from '@estacion/daemon/chat-manager'
-import { ChatStore, LegacyOrphanQuarantinePurgeIncompleteError } from '@estacion/daemon/chat-store'
 import { IpcServer } from '@estacion/daemon/ipc-server'
 import { SessionManager } from '@estacion/daemon/session-manager'
-import {
-  ChatListAssembler,
-  ClientWriteQueue,
-  DaemonClient,
-  PtySnapshotAssembler,
-  SessionListAssembler,
-} from '../src/daemon-client.js'
-
-class AdapterFalso implements AgentAdapter {
-  async *ejecutarTurno(_o: TurnoOpciones): AsyncIterable<ChatEvent> {}
-}
-
-const TEST_RUNTIME = 'test-runtime'
-
-function chatInfo(index: number, pathLength: number): ChatInfo {
-  const cwd = `/${'p'.repeat(Math.max(1, pathLength - 1))}`
-  return {
-    id: index.toString(16).padStart(16, '0'),
-    runtimeId: TEST_RUNTIME,
-    profile: 'native-compat',
-    sourceCwd: cwd,
-    cwd,
-    worktree: null,
-    titulo: `chat-${index}`,
-    name: null,
-    ultimoMensaje: '',
-    estado: 'waiting',
-    createdAt: index,
-    ultimaActividad: index,
-    sessionId: null,
-  }
-}
+import { ClientWriteQueue, DaemonClient, PtySnapshotAssembler, SessionListAssembler } from '../src/daemon-client.js'
 
 function sessionInfo(index: number, pathLength: number): SessionInfo {
   const cwd = `/${'s'.repeat(Math.max(1, pathLength - 1))}`
@@ -72,37 +34,6 @@ function sessionInfo(index: number, pathLength: number): SessionInfo {
     alive: false,
     exitCode: 0,
   }
-}
-
-function testHost(adapter: AgentAdapter): AgentHost {
-  const host = new AgentHost()
-  host.register({
-    descriptor: () => ({
-      runtimeId: TEST_RUNTIME,
-      displayName: 'Runtime de prueba',
-      version: '1.0.0',
-      providerIds: ['test'],
-      models: [],
-      capabilities: {
-        streaming: true,
-        structuredTools: true,
-        approvals: true,
-        approvalScopes: ['once'],
-        perToolApprovalGuaranteed: true,
-        resume: true,
-        fork: false,
-        checkpoints: false,
-        usage: true,
-        cost: false,
-        modelSwitch: false,
-        subagents: false,
-        nativeSandbox: true,
-      },
-    }),
-    probe: async () => ({ runtimeId: TEST_RUNTIME, available: true, version: '1.0.0', error: null }),
-    startTurn: (options) => adapter.ejecutarTurno(options),
-  })
-  return host
 }
 
 type FakeCommand = Record<string, unknown> & { t?: string }
@@ -199,8 +130,6 @@ async function startFakeDaemon(
 }
 
 let manager: SessionManager
-let chats: ChatManager
-let store: ChatStore
 let server: IpcServer
 let client: DaemonClient
 let path: string
@@ -209,9 +138,7 @@ beforeEach(async () => {
   const dir = await mkdtemp(join(tmpdir(), 'estacion-client-'))
   path = join(dir, 'daemon.sock')
   manager = new SessionManager()
-  store = new ChatStore(join(dir, 'chats'))
-  chats = new ChatManager(store, testHost(new AdapterFalso()), {})
-  server = new IpcServer(manager, chats)
+  server = new IpcServer(manager)
   await server.listen(path)
   client = new DaemonClient(path)
   await client.connect()
@@ -221,7 +148,6 @@ afterEach(async () => {
   client.close()
   await server.close()
   manager.disposeAll()
-  await chats.disposeAll()
 })
 
 test('recibe la lista de sesiones', async () => {
@@ -256,7 +182,7 @@ test('una lista de sesiones mayor de 8 MiB falla tipada sin desconectar', async 
   })
   expect(onSessions).not.toHaveBeenCalled()
   listar.mockRestore()
-  await expect(client.runtimeList()).resolves.toEqual(expect.any(Array))
+  await expect(client.lastCommand('0123456789abcdef')).resolves.toBeNull()
 })
 
 test('el agregador de sesiones falla cerrado sin entregar snapshots parciales', () => {
@@ -273,61 +199,6 @@ test('el agregador de sesiones falla cerrado sin entregar snapshots parciales', 
   ).toThrow(/límite local/)
 })
 
-test('consulta runtimes y probes mediante respuestas correlacionadas', async () => {
-  await expect(client.runtimeList()).resolves.toEqual([
-    expect.objectContaining({
-      runtimeId: TEST_RUNTIME,
-      capabilities: expect.objectContaining({ perToolApprovalGuaranteed: true }),
-    }),
-  ])
-  await expect(client.runtimeProbe(TEST_RUNTIME)).resolves.toEqual([
-    { runtimeId: TEST_RUNTIME, available: true, version: '1.0.0', error: null },
-  ])
-  await expect(client.runtimeProbe('missing-runtime')).rejects.toMatchObject({ code: 'UNKNOWN_RUNTIME' })
-})
-
-test('resume y purga cuarentena legacy huérfana mediante respuestas correlacionadas y fail-closed', async () => {
-  const summary = vi.spyOn(chats, 'resumenCuarentenaLegacyHuerfana').mockResolvedValue({
-    orphanRecords: 3,
-    orphanBytes: 27,
-  })
-  const purge = vi.spyOn(chats, 'purgarCuarentenaLegacyHuerfana').mockResolvedValue({
-    orphanRecords: 0,
-    orphanBytes: 0,
-  })
-
-  await expect(client.legacyQuarantineSummary()).resolves.toEqual({ orphanRecords: 3, orphanBytes: 27 })
-  await expect(client.legacyQuarantinePurge()).resolves.toEqual({ orphanRecords: 0, orphanBytes: 0 })
-  expect(summary).toHaveBeenCalledTimes(1)
-  expect(purge).toHaveBeenCalledTimes(1)
-
-  purge.mockRejectedValueOnce(new LegacyOrphanQuarantinePurgeIncompleteError())
-  await expect(client.legacyQuarantinePurge()).rejects.toMatchObject({
-    code: 'LEGACY_QUARANTINE_PURGE_INCOMPLETE',
-    retryable: false,
-  })
-})
-
-test('runtime-probe propaga el perfil solicitado hasta el host', async () => {
-  const probe = vi.spyOn(chats, 'probeRuntimes').mockImplementation(async (runtimeId, profile) => [
-    {
-      runtimeId: runtimeId ?? TEST_RUNTIME,
-      available: profile === 'native-compat',
-      version: profile === 'native-compat' ? '1.0.0' : null,
-      error: profile === 'native-compat' ? null : 'managed no disponible',
-    },
-  ])
-
-  await expect(client.runtimeProbe(TEST_RUNTIME, 'managed-safe')).resolves.toEqual([
-    expect.objectContaining({ available: false }),
-  ])
-  await expect(client.runtimeProbe(TEST_RUNTIME, 'native-compat')).resolves.toEqual([
-    expect.objectContaining({ available: true }),
-  ])
-  expect(probe).toHaveBeenNthCalledWith(1, TEST_RUNTIME, 'managed-safe')
-  expect(probe).toHaveBeenNthCalledWith(2, TEST_RUNTIME, 'native-compat')
-})
-
 test('connect concurrente comparte un único handshake', async () => {
   client.close()
   const concurrente = new DaemonClient(path)
@@ -337,43 +208,7 @@ test('connect concurrente comparte un único handshake', async () => {
   concurrente.close()
 })
 
-test('rechaza capabilities incoherentes durante el handshake', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'estacion-client-capabilities-'))
-  const fakePath = join(dir, 'daemon.sock')
-  const token = 'ca'.repeat(32)
-  const fakeServer = createNetServer((socket) => {
-    const decoder = new FrameDecoder()
-    socket.on('data', (chunk) => {
-      for (const frame of decoder.push(chunk)) {
-        if (frame.kind !== 'control') continue
-        const message = frame.message as { t?: string; id?: string }
-        if (message.t !== 'initialize' || message.id === undefined) continue
-        socket.write(
-          encodeFrame({
-            t: 'initialized',
-            id: message.id,
-            protocol: { major: PROTOCOL_MAJOR, minor: PROTOCOL_MINOR },
-            daemon: { name: 'estacion-daemon', version: 'invalid-capabilities' },
-            capabilities: ['chat-subscriptions'],
-          }),
-        )
-      }
-    })
-  })
-  await new Promise<void>((resolve, reject) => {
-    fakeServer.once('error', reject)
-    fakeServer.listen(fakePath, resolve)
-  })
-  const incompatible = new DaemonClient(fakePath, token)
-  try {
-    await expect(incompatible.connect()).rejects.toThrow(/capabilities/)
-  } finally {
-    incompatible.close()
-    await new Promise<void>((resolve) => fakeServer.close(() => resolve()))
-  }
-})
-
-test('rechaza un daemon del mismo major sin replay secuenciado', async () => {
+test('rechaza un daemon del mismo major sin respuestas correlacionadas', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'estacion-client-no-replay-'))
   const fakePath = join(dir, 'daemon.sock')
   const token = 'cb'.repeat(32)
@@ -390,7 +225,7 @@ test('rechaza un daemon del mismo major sin replay secuenciado', async () => {
             id: message.id,
             protocol: { major: PROTOCOL_MAJOR, minor: 0 },
             daemon: { name: 'estacion-daemon', version: 'legacy-v3' },
-            capabilities: ['request-response'],
+            capabilities: ['binary-pty'],
           }),
         )
       }
@@ -477,7 +312,7 @@ test('detach abandona un snapshot fragmentado y reattach no hereda chunks ni tim
   const fake = await startFakeDaemon(
     'estacion-client-pty-cancel-',
     token,
-    ['request-response', 'sequenced-chat-replay', 'chunked-pty-snapshot'],
+    ['request-response', 'chunked-pty-snapshot'],
     (socket, id, command) => {
       if (command.t === 'attach' && ++attachCount === 1) {
         socket.write(
@@ -757,177 +592,6 @@ test('un input local sobredimensionado se reporta sin lanzar ni escribir una tra
   expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('excede') }))
 })
 
-test('crear un chat desde el cliente lo devuelve en onChats', async () => {
-  const onChats = vi.fn()
-  client.onChats(onChats)
-  await client.chatCreate(process.cwd(), 'hola desde el cliente', TEST_RUNTIME, 'native-compat')
-  await vi.waitFor(
-    () => {
-      const ultimo = onChats.mock.lastCall?.[0]
-      expect(ultimo).toHaveLength(1)
-      expect(ultimo[0]).toMatchObject({ cwd: process.cwd() })
-    },
-    { timeout: 5000 },
-  )
-})
-
-test('create, delete y runtime probe usan plazo largo sin reintentar ni duplicar', async () => {
-  const patient = new DaemonClient(path, undefined, { requestTimeoutMs: 10, longRequestTimeoutMs: 250 })
-  await patient.connect()
-  const errors = vi.fn()
-  patient.onError(errors)
-  const delay = () => new Promise<void>((resolve) => setTimeout(resolve, 35))
-
-  const probeOriginal = chats.probeRuntimes.bind(chats)
-  const probe = vi.spyOn(chats, 'probeRuntimes').mockImplementation(async (runtimeId) => {
-    await delay()
-    return await probeOriginal(runtimeId)
-  })
-  await expect(patient.runtimeProbe(TEST_RUNTIME)).resolves.toHaveLength(1)
-  expect(probe).toHaveBeenCalledTimes(1)
-  probe.mockRestore()
-
-  const crearOriginal = chats.crear.bind(chats)
-  const crear = vi.spyOn(chats, 'crear').mockImplementation(async (options) => {
-    await delay()
-    return await crearOriginal(options)
-  })
-  const chat = await patient.chatCreate(process.cwd(), '', TEST_RUNTIME, 'native-compat')
-  expect(crear).toHaveBeenCalledTimes(1)
-  crear.mockRestore()
-
-  const borrarOriginal = chats.borrar.bind(chats)
-  const borrar = vi.spyOn(chats, 'borrar').mockImplementation(async (id) => {
-    await delay()
-    return await borrarOriginal(id)
-  })
-  await expect(patient.chatBorrar(chat.id)).resolves.toBeUndefined()
-  expect(borrar).toHaveBeenCalledTimes(1)
-  await vi.waitFor(async () => expect(await store.listar()).toHaveLength(0))
-  expect(errors).not.toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('a tiempo') }))
-
-  borrar.mockRestore()
-  patient.close()
-})
-
-test('agrega páginas de miles de chats antes de invocar onChats una sola vez', async () => {
-  const listado = Array.from({ length: 1_500 }, (_, index) => chatInfo(index, 1_200))
-  vi.spyOn(chats, 'listar').mockResolvedValue(listado)
-  const onChats = vi.fn()
-  client.onChats(onChats)
-
-  client.chatList()
-  await vi.waitFor(() => expect(onChats).toHaveBeenCalledWith(listado), { timeout: 10_000 })
-  expect(onChats).toHaveBeenCalledTimes(1)
-})
-
-test('una lista mayor de 8 MiB emite OVERLOADED sin desconectar el cliente', async () => {
-  const listado = Array.from({ length: 2_500 }, (_, index) => chatInfo(index, 4_000))
-  const listar = vi.spyOn(chats, 'listar').mockResolvedValue(listado)
-  const onChats = vi.fn()
-  const onError = vi.fn()
-  client.onChats(onChats)
-  client.onError(onError)
-
-  client.chatList()
-  await vi.waitFor(() => expect(onError).toHaveBeenCalledWith(expect.objectContaining({ code: 'OVERLOADED' })), {
-    timeout: 10_000,
-  })
-  expect(onChats).not.toHaveBeenCalled()
-  listar.mockRestore()
-  await expect(client.runtimeList()).resolves.toEqual(expect.any(Array))
-})
-
-test('el agregador rechaza presupuesto excedido sin devolver una lista parcial', () => {
-  const assembler = new ChatListAssembler(10, 500)
-  expect(() =>
-    assembler.accept({
-      t: 'chats-page',
-      listId: 'bounded-list',
-      page: 0,
-      totalItems: 1,
-      hasMore: false,
-      chats: [chatInfo(1, 400)],
-    }),
-  ).toThrow(/límite local/)
-})
-
-test('abrir dos veces durante la misma carga es idempotente', async () => {
-  const chat = await client.chatCreate(process.cwd(), '', TEST_RUNTIME, 'native-compat')
-  const transcript = vi.fn()
-  const errors = vi.fn()
-  client.onChatTranscript(transcript)
-  client.onError(errors)
-
-  client.chatAbrir(chat.id)
-  client.chatAbrir(chat.id)
-
-  await vi.waitFor(() => expect(transcript).toHaveBeenCalledTimes(1))
-  expect(transcript).toHaveBeenCalledWith(chat.id, [], 0, 0, false)
-  expect(errors).not.toHaveBeenCalled()
-})
-
-test('dos clientes suscritos a chats distintos no reciben eventos cruzados', async () => {
-  const peer = new DaemonClient(path)
-  await peer.connect()
-  try {
-    const chatA = await client.chatCreate(process.cwd(), '', TEST_RUNTIME, 'native-compat')
-    const chatB = await peer.chatCreate(process.cwd(), '', TEST_RUNTIME, 'native-compat')
-    const transcriptA = vi.fn()
-    const transcriptB = vi.fn()
-    const eventsA = vi.fn()
-    const eventsB = vi.fn()
-    client.onChatTranscript(transcriptA)
-    peer.onChatTranscript(transcriptB)
-    client.onChatEvent(eventsA)
-    peer.onChatEvent(eventsB)
-
-    client.chatSuscribir(chatA.id)
-    peer.chatSuscribir(chatB.id)
-    await vi.waitFor(() => expect(transcriptA).toHaveBeenCalledWith(chatA.id, [], 0, 0, false))
-    await vi.waitFor(() => expect(transcriptB).toHaveBeenCalledWith(chatB.id, [], 0, 0, false))
-
-    await Promise.all([client.chatInput(chatA.id, 'solo A'), peer.chatInput(chatB.id, 'solo B')])
-    await vi.waitFor(() =>
-      expect(eventsA).toHaveBeenCalledWith(chatA.id, { t: 'turno-usuario', texto: 'solo A' }, expect.any(Number)),
-    )
-    await vi.waitFor(() =>
-      expect(eventsB).toHaveBeenCalledWith(chatB.id, { t: 'turno-usuario', texto: 'solo B' }, expect.any(Number)),
-    )
-    expect(eventsA.mock.calls.some(([id]) => id === chatB.id)).toBe(false)
-    expect(eventsB.mock.calls.some(([id]) => id === chatA.id)).toBe(false)
-  } finally {
-    peer.close()
-  }
-})
-
-test('switch y unsubscribe dejan de entregar inmediatamente el chat anterior', async () => {
-  const chatA = await client.chatCreate(process.cwd(), '', TEST_RUNTIME, 'native-compat')
-  const chatB = await client.chatCreate(process.cwd(), '', TEST_RUNTIME, 'native-compat')
-  const transcript = vi.fn()
-  const events = vi.fn()
-  client.onChatTranscript(transcript)
-  client.onChatEvent(events)
-
-  client.chatSuscribir(chatA.id)
-  await vi.waitFor(() => expect(transcript).toHaveBeenCalledWith(chatA.id, [], 0, 0, false))
-  client.chatSuscribir(chatB.id)
-  await vi.waitFor(() => expect(transcript).toHaveBeenCalledWith(chatB.id, [], 0, 0, false))
-  events.mockClear()
-
-  await Promise.all([client.chatInput(chatA.id, 'ya no visible'), client.chatInput(chatB.id, 'chat activo')])
-  await vi.waitFor(() =>
-    expect(events).toHaveBeenCalledWith(chatB.id, { t: 'turno-usuario', texto: 'chat activo' }, expect.any(Number)),
-  )
-  expect(events.mock.calls.some(([id]) => id === chatA.id)).toBe(false)
-
-  client.chatDesuscribir(chatB.id)
-  events.mockClear()
-  await client.chatInput(chatB.id, 'después de la baja')
-  await new Promise((resolve) => setTimeout(resolve, 50))
-  expect(events).not.toHaveBeenCalled()
-})
-
 test('rename desde el cliente llega al demonio y vuelve en sessions', async () => {
   let id = ''
   client.onSessions((sessions) => {
@@ -953,171 +617,16 @@ test('rechaza un token de instalación válido pero incorrecto', async () => {
   intruso.close()
 })
 
-test('descarta eventos con subscriptionId stale aunque el daemon los envíe tarde', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'estacion-stale-subscription-'))
-  const fakePath = join(dir, 'daemon.sock')
-  const token = 'ef'.repeat(32)
-  let peer: Socket | undefined
-  const fakeServer = createNetServer((socket) => {
-    peer = socket
-    const decoder = new FrameDecoder()
-    socket.on('data', (chunk) => {
-      for (const frame of decoder.push(chunk)) {
-        if (frame.kind !== 'control') continue
-        const message = frame.message as {
-          t?: string
-          id?: string
-          command?: { t?: string; id?: string; subscriptionId?: string; afterSeq?: number }
-        }
-        if (message.t === 'initialize' && message.id !== undefined) {
-          socket.write(
-            encodeFrame({
-              t: 'initialized',
-              id: message.id,
-              protocol: { major: PROTOCOL_MAJOR, minor: PROTOCOL_MINOR },
-              daemon: { name: 'estacion-daemon', version: 'test' },
-              capabilities: ['request-response', 'sequenced-chat-replay', 'chat-subscriptions'],
-            }),
-          )
-        } else if (message.t === 'request' && message.id !== undefined) {
-          if (
-            message.command?.t === 'chat-subscribe' &&
-            message.command.id !== undefined &&
-            message.command.subscriptionId !== undefined
-          ) {
-            socket.write(
-              encodeFrame({
-                t: 'chat-transcript',
-                id: message.command.id,
-                subscriptionId: message.command.subscriptionId,
-                eventos: [],
-                secuencias: [],
-                nextSeq: message.command.afterSeq ?? 0,
-                hasMore: false,
-              }),
-            )
-          }
-          socket.write(encodeFrame({ t: 'response', id: message.id, ok: true }))
-        }
-      }
-    })
-  })
-  await new Promise<void>((resolve, reject) => {
-    fakeServer.once('error', reject)
-    fakeServer.listen(fakePath, resolve)
-  })
-
-  const staleClient = new DaemonClient(fakePath, token)
-  try {
-    await staleClient.connect()
-    const id = '0123456789abcdef'
-    const transcript = vi.fn()
-    const events = vi.fn()
-    staleClient.onChatTranscript(transcript)
-    staleClient.onChatEvent(events)
-    const first = staleClient.chatSuscribir(id)
-    expect(first).toEqual(expect.any(String))
-    await vi.waitFor(() => expect(transcript).toHaveBeenCalledTimes(1))
-    const second = staleClient.chatSuscribir(id)
-    expect(second).toEqual(expect.any(String))
-    expect(second).not.toBe(first)
-    await vi.waitFor(() => expect(transcript).toHaveBeenCalledTimes(2))
-
-    peer!.write(
-      encodeFrame({
-        t: 'chat-event',
-        id,
-        subscriptionId: first!,
-        seq: 1,
-        evento: { t: 'texto-final', texto: 'stale' },
-      }),
-    )
-    peer!.write(
-      encodeFrame({
-        t: 'chat-event',
-        id,
-        subscriptionId: second!,
-        seq: 1,
-        evento: { t: 'texto-final', texto: 'vigente' },
-      }),
-    )
-    await vi.waitFor(() => expect(events).toHaveBeenCalledWith(id, { t: 'texto-final', texto: 'vigente' }, 1))
-    expect(events).not.toHaveBeenCalledWith(id, { t: 'texto-final', texto: 'stale' }, 1)
-  } finally {
-    staleClient.close()
-    peer?.destroy()
-    await new Promise<void>((resolve) => fakeServer.close(() => resolve()))
-  }
-})
-
-test('un subscribe que vence cancela el replay remoto y emite error correlacionado', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'estacion-subscribe-timeout-'))
-  const fakePath = join(dir, 'daemon.sock')
-  const token = 'cf'.repeat(32)
-  const commands: Array<{ t?: string; id?: string; subscriptionId?: string }> = []
-  const fakeServer = createNetServer((socket) => {
-    const decoder = new FrameDecoder()
-    socket.on('data', (chunk) => {
-      for (const frame of decoder.push(chunk)) {
-        if (frame.kind !== 'control') continue
-        const message = frame.message as {
-          t?: string
-          id?: string
-          command?: { t?: string; id?: string; subscriptionId?: string }
-        }
-        if (message.t === 'initialize' && message.id !== undefined) {
-          socket.write(
-            encodeFrame({
-              t: 'initialized',
-              id: message.id,
-              protocol: { major: PROTOCOL_MAJOR, minor: PROTOCOL_MINOR },
-              daemon: { name: 'estacion-daemon', version: 'timeout-test' },
-              capabilities: ['request-response', 'sequenced-chat-replay', 'chat-subscriptions'],
-            }),
-          )
-        } else if (message.t === 'request' && message.command !== undefined) {
-          commands.push(message.command)
-          // Deliberadamente no responde a chat-subscribe. El unsubscribe es
-          // fire-and-forget y solo hace falta observarlo en el wire.
-        }
-      }
-    })
-  })
-  await new Promise<void>((resolve, reject) => {
-    fakeServer.once('error', reject)
-    fakeServer.listen(fakePath, resolve)
-  })
-
-  const timeoutClient = new DaemonClient(fakePath, token, { longRequestTimeoutMs: 20 })
-  try {
-    await timeoutClient.connect()
-    const id = '0123456789abcdef'
-    const transcriptError = vi.fn()
-    timeoutClient.onChatTranscriptError(transcriptError)
-    timeoutClient.chatSuscribir(id)
-
-    await vi.waitFor(() => expect(transcriptError).toHaveBeenCalledWith(id, expect.any(Error)))
-    await vi.waitFor(() =>
-      expect(commands).toContainEqual(
-        expect.objectContaining({ t: 'chat-unsubscribe', id, subscriptionId: expect.any(String) }),
-      ),
-    )
-  } finally {
-    timeoutClient.close()
-    await new Promise<void>((resolve) => fakeServer.close(() => resolve()))
-  }
-})
-
-test('chatInput vence tipado, ignora la respuesta tardía y no reintenta ni duplica la correlación', async () => {
+test('un comando vence tipado, ignora la respuesta tardía y no reintenta ni duplica la correlación', async () => {
   const token = 'c1'.repeat(32)
   const commands: FakeCommand[] = []
   const fake = await startFakeDaemon(
     'estacion-authoritative-timeout-',
     token,
-    ['request-response', 'sequenced-chat-replay', 'authoritative-ui-commands'],
+    ['request-response', 'authoritative-ui-commands'],
     (socket, id, command) => {
       commands.push(command)
-      if (command.t === 'chat-input') {
+      if (command.id === '0123456789abcdef') {
         setTimeout(() => {
           if (!socket.destroyed) socket.write(encodeFrame({ t: 'response', id, ok: true }))
         }, 60)
@@ -1126,18 +635,18 @@ test('chatInput vence tipado, ignora la respuesta tardía y no reintenta ni dupl
       if (command.t === 'kill') socket.write(encodeFrame({ t: 'response', id, ok: true }))
     },
   )
-  const subject = new DaemonClient(fake.path, token, { longRequestTimeoutMs: 20 })
+  const subject = new DaemonClient(fake.path, token, { requestTimeoutMs: 20 })
   const errors = vi.fn()
   subject.onError(errors)
   try {
     await subject.connect()
-    await expect(subject.chatInput('0123456789abcdef', 'una sola vez')).rejects.toMatchObject({
+    await expect(subject.kill('0123456789abcdef')).rejects.toMatchObject({
       code: 'REQUEST_TIMEOUT',
       retryable: false,
     })
     await new Promise((resolve) => setTimeout(resolve, 100))
     await expect(subject.kill('fedcba9876543210')).resolves.toBeUndefined()
-    expect(commands.filter((command) => command.t === 'chat-input')).toHaveLength(1)
+    expect(commands.filter((command) => command.id === '0123456789abcdef')).toHaveLength(1)
     expect(errors).not.toHaveBeenCalled()
   } finally {
     subject.close()
@@ -1145,14 +654,14 @@ test('chatInput vence tipado, ignora la respuesta tardía y no reintenta ni dupl
   }
 })
 
-test('una respuesta correlacionada duplicada resuelve chatInput una vez y no se convierte en error global', async () => {
+test('una respuesta correlacionada duplicada resuelve su comando una vez y no se convierte en error global', async () => {
   const token = 'c2'.repeat(32)
   const fake = await startFakeDaemon(
     'estacion-authoritative-duplicate-',
     token,
-    ['request-response', 'sequenced-chat-replay', 'authoritative-ui-commands'],
+    ['request-response', 'authoritative-ui-commands'],
     (socket, id, command) => {
-      if (command.t !== 'chat-input') return
+      if (command.t !== 'kill') return
       const response = encodeFrame({ t: 'response', id, ok: true })
       socket.write(Buffer.concat([response, response]))
     },
@@ -1162,7 +671,7 @@ test('una respuesta correlacionada duplicada resuelve chatInput una vez y no se 
   subject.onError(errors)
   try {
     await subject.connect()
-    await expect(subject.chatInput('0123456789abcdef', 'correlacionado')).resolves.toBeUndefined()
+    await expect(subject.kill('0123456789abcdef')).resolves.toBeUndefined()
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(errors).not.toHaveBeenCalled()
   } finally {
@@ -1176,15 +685,15 @@ test('perder el socket con un comando autoritativo en vuelo rechaza con resultad
   const fake = await startFakeDaemon(
     'estacion-authoritative-disconnect-',
     token,
-    ['request-response', 'sequenced-chat-replay', 'authoritative-ui-commands'],
+    ['request-response', 'authoritative-ui-commands'],
     (socket, _id, command) => {
-      if (command.t === 'chat-input') socket.destroy()
+      if (command.t === 'kill') socket.destroy()
     },
   )
   const subject = new DaemonClient(fake.path, token)
   try {
     await subject.connect()
-    await expect(subject.chatInput('0123456789abcdef', 'estado incierto')).rejects.toMatchObject({
+    await expect(subject.kill('0123456789abcdef')).rejects.toMatchObject({
       code: 'REQUEST_OUTCOME_UNKNOWN',
       retryable: false,
     })
@@ -1194,408 +703,9 @@ test('perder el socket con un comando autoritativo en vuelo rechaza con resultad
   }
 })
 
-test('cliente 3.2 cae a chat-abrir paginado contra daemon 3.1', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'estacion-client-legacy-'))
-  const fakePath = join(dir, 'daemon.sock')
-  const token = 'cd'.repeat(32)
-  const opens: number[] = []
-  const openedIds: string[] = []
-  const probeProfiles: unknown[] = []
-  const fakeServer = createNetServer((socket) => {
-    const decoder = new FrameDecoder()
-    socket.on('data', (chunk) => {
-      for (const frame of decoder.push(chunk)) {
-        if (frame.kind !== 'control') continue
-        const message = frame.message as {
-          t?: string
-          id?: string
-          command?: { t?: string; id?: string; afterSeq?: number; profile?: unknown; runtimeId?: string }
-        }
-        if (message.t === 'initialize' && message.id !== undefined) {
-          socket.write(
-            encodeFrame({
-              t: 'initialized',
-              id: message.id,
-              protocol: { major: PROTOCOL_MAJOR, minor: 1 },
-              daemon: { name: 'estacion-daemon', version: '3.1-test' },
-              capabilities: ['request-response', 'sequenced-chat-replay', 'agent-runtimes'],
-            }),
-          )
-          continue
-        }
-        if (message.t !== 'request' || message.id === undefined) continue
-        if (message.command?.t === 'runtime-probe') {
-          probeProfiles.push(message.command.profile)
-          socket.write(
-            encodeFrame({
-              t: 'response',
-              id: message.id,
-              ok: true,
-              result: {
-                type: 'runtime-probe',
-                probes: [{ runtimeId: TEST_RUNTIME, available: true, version: '3.1', error: null }],
-              },
-            }),
-          )
-          continue
-        }
-        if (message.command?.t === 'chat-abrir' && message.command.id !== undefined) {
-          const afterSeq = message.command.afterSeq ?? 0
-          opens.push(afterSeq)
-          openedIds.push(message.command.id)
-          const seq = afterSeq + 1
-          socket.write(
-            encodeFrame({
-              t: 'chat-transcript',
-              id: message.command.id,
-              eventos: [{ t: 'texto-final', texto: `legacy-${seq}` }],
-              secuencias: [seq],
-              nextSeq: seq,
-              hasMore: seq < 2,
-            }),
-          )
-        }
-        socket.write(encodeFrame({ t: 'response', id: message.id, ok: true }))
-      }
-    })
-  })
-  await new Promise<void>((resolve, reject) => {
-    fakeServer.once('error', reject)
-    fakeServer.listen(fakePath, resolve)
-  })
-
-  const legacyClient = new DaemonClient(fakePath, token)
-  try {
-    await legacyClient.connect()
-    await expect(legacyClient.runtimeProbe(TEST_RUNTIME)).resolves.toEqual([
-      { runtimeId: TEST_RUNTIME, available: true, version: '3.1', error: null },
-    ])
-    await expect(legacyClient.runtimeProbe(TEST_RUNTIME, 'native-compat')).rejects.toMatchObject({
-      code: 'UNSUPPORTED_CAPABILITY',
-    })
-    expect(probeProfiles).toEqual([undefined])
-    const transcript = vi.fn()
-    legacyClient.onChatTranscript(transcript)
-    expect(legacyClient.chatSuscribir('0123456789abcdef')).toBeNull()
-    await vi.waitFor(() => expect(transcript).toHaveBeenCalledTimes(1))
-    expect(opens).toEqual([0, 1])
-    expect(transcript).toHaveBeenCalledWith(
-      '0123456789abcdef',
-      [
-        { t: 'texto-final', texto: 'legacy-1' },
-        { t: 'texto-final', texto: 'legacy-2' },
-      ],
-      0,
-      2,
-      false,
-    )
-
-    transcript.mockClear()
-    legacyClient.chatSuscribir('fedcba9876543210')
-    legacyClient.chatSuscribir('0123456789abcdef')
-    await vi.waitFor(() => expect(transcript).toHaveBeenCalledTimes(1))
-    expect(openedIds).toEqual([
-      '0123456789abcdef',
-      '0123456789abcdef',
-      'fedcba9876543210',
-      'fedcba9876543210',
-      '0123456789abcdef',
-      '0123456789abcdef',
-    ])
-    expect(transcript.mock.lastCall?.[0]).toBe('0123456789abcdef')
-  } finally {
-    legacyClient.close()
-    await new Promise<void>((resolve) => fakeServer.close(() => resolve()))
-  }
-})
-
-test('un replay legacy inválido libera el wire y abre el chat pendiente', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'estacion-client-legacy-invalid-'))
-  const fakePath = join(dir, 'daemon.sock')
-  const token = 'ce'.repeat(32)
-  const invalidId = '0123456789abcdef'
-  const nextId = 'fedcba9876543210'
-  const openedIds: string[] = []
-  const fakeServer = createNetServer((socket) => {
-    const decoder = new FrameDecoder()
-    socket.on('data', (chunk) => {
-      for (const frame of decoder.push(chunk)) {
-        if (frame.kind !== 'control') continue
-        const message = frame.message as {
-          t?: string
-          id?: string
-          command?: { t?: string; id?: string; afterSeq?: number }
-        }
-        if (message.t === 'initialize' && message.id !== undefined) {
-          socket.write(
-            encodeFrame({
-              t: 'initialized',
-              id: message.id,
-              protocol: { major: PROTOCOL_MAJOR, minor: 1 },
-              daemon: { name: 'estacion-daemon', version: '3.1-invalid-test' },
-              capabilities: ['request-response', 'sequenced-chat-replay'],
-            }),
-          )
-          continue
-        }
-        if (message.t !== 'request' || message.id === undefined) continue
-        if (message.command?.t === 'chat-abrir' && message.command.id !== undefined) {
-          openedIds.push(message.command.id)
-          socket.write(
-            encodeFrame({
-              t: 'chat-transcript',
-              id: message.command.id,
-              eventos: [],
-              secuencias: [],
-              // El cursor inventado debe invalidar A, pero no atascar B.
-              nextSeq: message.command.id === invalidId ? 1 : 0,
-              hasMore: false,
-            }),
-          )
-        }
-        socket.write(encodeFrame({ t: 'response', id: message.id, ok: true }))
-      }
-    })
-  })
-  await new Promise<void>((resolve, reject) => {
-    fakeServer.once('error', reject)
-    fakeServer.listen(fakePath, resolve)
-  })
-
-  const legacyClient = new DaemonClient(fakePath, token)
-  try {
-    await legacyClient.connect()
-    const transcript = vi.fn()
-    const transcriptError = vi.fn()
-    legacyClient.onChatTranscript(transcript)
-    legacyClient.onChatTranscriptError(transcriptError)
-
-    legacyClient.chatSuscribir(invalidId)
-    legacyClient.chatSuscribir(nextId)
-
-    await vi.waitFor(() => expect(transcriptError).toHaveBeenCalledWith(invalidId, expect.any(Error)))
-    await vi.waitFor(() => expect(transcript).toHaveBeenCalledWith(nextId, [], 0, 0, false))
-    expect(openedIds).toEqual([invalidId, nextId])
-  } finally {
-    legacyClient.close()
-    await new Promise<void>((resolve) => fakeServer.close(() => resolve()))
-  }
-})
-
-test('pagina replay y entrega el evento vivo posterior sin duplicarlo', async () => {
-  let id = ''
-  client.onChats((items) => {
-    if (items[0]) id = items[0].id
-  })
-  await client.chatCreate(process.cwd(), '', TEST_RUNTIME, 'native-compat')
-  await vi.waitFor(() => expect(id).not.toBe(''))
-  for (let n = 1; n <= 205; n++) {
-    await store.anexar(id, { t: 'texto-final', texto: `persistido-${n}` })
-  }
-
-  const transcript = vi.fn()
-  const live = vi.fn()
-  client.onChatTranscript(transcript)
-  client.onChatEvent(live)
-  client.chatAbrir(id)
-  const liveInput = client.chatInput(id, 'evento vivo')
-
-  await vi.waitFor(
-    () => {
-      const events = transcript.mock.lastCall?.[1] as ChatEvent[] | undefined
-      expect(events).toHaveLength(MAX_TRANSCRIPT_PAGE_EVENTS)
-      expect(transcript.mock.lastCall?.[4]).toBe(true)
-      expect(events?.at(-1)).toEqual({ t: 'texto-final', texto: 'persistido-205' })
-      expect(events?.some((event) => event.t === 'turno-usuario' && event.texto === 'evento vivo')).toBe(false)
-    },
-    { timeout: 5000 },
-  )
-  await vi.waitFor(() =>
-    expect(live).toHaveBeenCalledWith(id, { t: 'turno-usuario', texto: 'evento vivo' }, expect.any(Number)),
-  )
-  await liveInput
-  expect(transcript).toHaveBeenCalledTimes(1)
-})
-
-test('subscribe 3.3 abre con un solo tail y pagina el historial hacia atrás', async () => {
-  const info = await client.chatCreate(process.cwd(), '', TEST_RUNTIME, 'native-compat')
-  for (let n = 1; n <= 205; n++) {
-    await store.anexar(info.id, { t: 'texto-final', texto: `tail-${n}` })
-  }
-  const chat = await chats.obtener(info.id)
-  expect(chat).toBeDefined()
-  const forward = vi.spyOn(chat!, 'transcriptPage')
-  const tail = vi.spyOn(chat!, 'transcriptTail')
-  const transcript = vi.fn()
-  const live = vi.fn()
-  client.onChatTranscript(transcript)
-  client.onChatEvent(live)
-
-  client.chatSuscribir(info.id)
-  await vi.waitFor(() => expect(transcript).toHaveBeenCalledTimes(1))
-  const events = transcript.mock.lastCall?.[1] as ChatEvent[]
-  expect(events).toHaveLength(MAX_TRANSCRIPT_PAGE_EVENTS)
-  expect(events[0]).toEqual({ t: 'texto-final', texto: 'tail-6' })
-  expect(events.at(-1)).toEqual({ t: 'texto-final', texto: 'tail-205' })
-  expect(transcript).toHaveBeenLastCalledWith(info.id, events, 5, 205, true)
-  expect(tail).toHaveBeenCalledTimes(1)
-  expect(forward).not.toHaveBeenCalled()
-
-  await expect(client.chatHistoryBefore(info.id, 6)).resolves.toMatchObject({
-    beforeSeq: 1,
-    secuencias: [1, 2, 3, 4, 5],
-    hasOlder: false,
-  })
-  await client.chatInput(info.id, 'live tras tail')
-  await vi.waitFor(() =>
-    expect(live).toHaveBeenCalledWith(info.id, { t: 'turno-usuario', texto: 'live tras tail' }, 206),
-  )
-})
-
-test('reconnect reanuda desde lastSeq y ordena live que llega durante replay', async () => {
-  const info = await client.chatCreate(process.cwd(), '', TEST_RUNTIME, 'native-compat')
-  const firstTranscript = vi.fn()
-  const firstEvents = vi.fn()
-  client.onChatTranscript(firstTranscript)
-  client.onChatEvent(firstEvents)
-  client.chatSuscribir(info.id)
-  await vi.waitFor(() => expect(firstTranscript).toHaveBeenCalledWith(info.id, [], 0, 0, false))
-  await client.chatInput(info.id, 'antes del corte')
-  await vi.waitFor(() =>
-    expect(firstEvents).toHaveBeenCalledWith(info.id, { t: 'turno-usuario', texto: 'antes del corte' }, 1),
-  )
-
-  const chat = await chats.obtener(info.id)
-  expect(chat).toBeDefined()
-  await server.close()
-  await chat!.enviar('persistido sin conexión')
-
-  const statuses: string[] = []
-  client.onStatus((status) => statuses.push(status))
-  const originalPage = chat!.transcriptPage.bind(chat)
-  let replayStarted!: () => void
-  const didStart = new Promise<void>((resolve) => {
-    replayStarted = resolve
-  })
-  let releaseReplay!: () => void
-  const replayGate = new Promise<void>((resolve) => {
-    releaseReplay = resolve
-  })
-  const transcriptPage = vi.spyOn(chat!, 'transcriptPage').mockImplementation(async (...args) => {
-    const page = await originalPage(...args)
-    replayStarted()
-    await replayGate
-    return page
-  })
-
-  server = new IpcServer(manager, chats)
-  await server.listen(path)
-  await vi.waitFor(() => expect(statuses).toContain('connected'), { timeout: 5000 })
-
-  const order: string[] = []
-  client.onChatTranscript((_id, events) => {
-    for (const event of events) {
-      if (event.t === 'turno-usuario') order.push(`replay:${event.texto}`)
-    }
-  })
-  client.onChatEvent((_id, event) => {
-    if (event.t === 'turno-usuario') order.push(`live:${event.texto}`)
-  })
-  client.chatSuscribir(info.id, 1)
-  await didStart
-  await chat!.enviar('durante replay')
-  releaseReplay()
-
-  await vi.waitFor(() => expect(order).toEqual(['replay:persistido sin conexión', 'live:durante replay']))
-  expect(order.filter((entry) => entry.includes('persistido sin conexión'))).toHaveLength(1)
-  expect(order.filter((entry) => entry.includes('durante replay'))).toHaveLength(1)
-  transcriptPage.mockRestore()
-})
-
-test('replay mayor de 8 MiB conserva una ventana tail y mantiene la suscripción live', async () => {
-  let id = ''
-  client.onChats((items) => {
-    if (items[0]) id = items[0].id
-  })
-  await client.chatCreate(process.cwd(), '', TEST_RUNTIME, 'native-compat')
-  await vi.waitFor(() => expect(id).not.toBe(''))
-  const payload = 'x'.repeat(220 * 1024)
-  await Promise.all(
-    Array.from({ length: 39 }, (_, index) => store.anexar(id, { t: 'texto-final', texto: `${index}:${payload}` })),
-  )
-
-  const transcript = vi.fn()
-  const transcriptError = vi.fn()
-  const liveEvent = vi.fn()
-  const onError = vi.fn()
-  client.onChatTranscript(transcript)
-  client.onChatTranscriptError(transcriptError)
-  client.onChatEvent(liveEvent)
-  client.onError(onError)
-  client.chatAbrir(id)
-
-  await vi.waitFor(() => expect(transcript).toHaveBeenCalledTimes(1), { timeout: 10_000 })
-  const [transcriptId, events, startSeq, nextSeq, truncated] = transcript.mock.lastCall as [
-    string,
-    ChatEvent[],
-    number,
-    number,
-    boolean,
-  ]
-  expect(transcriptId).toBe(id)
-  expect(startSeq).toBe(0)
-  expect(nextSeq).toBe(39)
-  expect(truncated).toBe(true)
-  expect(events.length).toBeLessThanOrEqual(MAX_TRANSCRIPT_PAGE_EVENTS)
-  expect(Buffer.byteLength(JSON.stringify(events), 'utf8')).toBeLessThanOrEqual(MAX_TRANSCRIPT_PAGE_BYTES)
-  expect(events.at(-1)).toEqual({ t: 'texto-final', texto: `38:${payload}` })
-  expect(transcriptError).not.toHaveBeenCalled()
-  expect(onError).not.toHaveBeenCalled()
-
-  await client.chatInput(id, 'evento posterior al replay fallido')
-  await vi.waitFor(() =>
-    expect(liveEvent).toHaveBeenCalledWith(
-      id,
-      { t: 'turno-usuario', texto: 'evento posterior al replay fallido' },
-      expect.any(Number),
-    ),
-  )
-})
-
-test('chatCreate y chatInput propagan fallos tipados sin duplicarlos en onError', async () => {
-  const awaitedErrors = vi.fn()
-  const unsubscribe = client.onError(awaitedErrors)
-  await expect(client.chatCreate(process.cwd(), 'x', 'missing-runtime', 'native-compat')).rejects.toMatchObject({
-    code: 'UNKNOWN_RUNTIME',
-  })
-  await new Promise((resolve) => setTimeout(resolve, 20))
-  expect(awaitedErrors).not.toHaveBeenCalled()
-  unsubscribe()
-
-  const onError = vi.fn()
-  client.onError(onError)
-  await expect(client.chatInput('0000000000000000', 'x')).rejects.toMatchObject({
-    code: 'UNKNOWN_RESOURCE',
-    retryable: false,
-  })
-  await new Promise((resolve) => setTimeout(resolve, 20))
-  expect(onError).not.toHaveBeenCalled()
-})
-
-test('los ensambladores acotados rechazan todas las formas de transferencia contradictoria', () => {
-  const chats = new ChatListAssembler(2, 2_000)
+test('el agregador acotado rechaza todas las formas de transferencia contradictoria', () => {
   const sessions = new SessionListAssembler(2, 2_000)
 
-  expect(() =>
-    chats.accept({
-      t: 'chats-page',
-      listId: 'chat-order',
-      page: 1,
-      totalItems: 0,
-      hasMore: false,
-      chats: [],
-    }),
-  ).toThrow(/fuera de orden/)
   expect(() =>
     sessions.accept({
       t: 'sessions-page',
@@ -1607,24 +717,6 @@ test('los ensambladores acotados rechazan todas las formas de transferencia cont
     }),
   ).toThrow(/fuera de orden/)
 
-  chats.accept({
-    t: 'chats-page',
-    listId: 'chat-total',
-    page: 0,
-    totalItems: 2,
-    hasMore: true,
-    chats: [chatInfo(1, 10)],
-  })
-  expect(() =>
-    chats.accept({
-      t: 'chats-page',
-      listId: 'chat-total',
-      page: 1,
-      totalItems: 1,
-      hasMore: false,
-      chats: [],
-    }),
-  ).toThrow(/items/)
   sessions.accept({
     t: 'sessions-page',
     listId: 'session-total',
@@ -1645,16 +737,6 @@ test('los ensambladores acotados rechazan todas las formas de transferencia cont
   ).toThrow(/items/)
 
   expect(() =>
-    chats.accept({
-      t: 'chats-page',
-      listId: 'chat-empty',
-      page: 0,
-      totalItems: 1,
-      hasMore: true,
-      chats: [],
-    }),
-  ).toThrow(/intermedia/)
-  expect(() =>
     sessions.accept({
       t: 'sessions-page',
       listId: 'session-empty',
@@ -1665,25 +747,6 @@ test('los ensambladores acotados rechazan todas las formas de transferencia cont
     }),
   ).toThrow(/intermedia/)
 
-  const repeatedChat = chatInfo(1, 10)
-  chats.accept({
-    t: 'chats-page',
-    listId: 'chat-duplicate',
-    page: 0,
-    totalItems: 2,
-    hasMore: true,
-    chats: [repeatedChat],
-  })
-  expect(() =>
-    chats.accept({
-      t: 'chats-page',
-      listId: 'chat-duplicate',
-      page: 1,
-      totalItems: 2,
-      hasMore: false,
-      chats: [repeatedChat],
-    }),
-  ).toThrow(/duplicados/)
   const repeatedSession = sessionInfo(1, 10)
   sessions.accept({
     t: 'sessions-page',
@@ -1705,16 +768,6 @@ test('los ensambladores acotados rechazan todas las formas de transferencia cont
   ).toThrow(/duplicadas/)
 
   expect(() =>
-    chats.accept({
-      t: 'chats-page',
-      listId: 'chat-false-more',
-      page: 0,
-      totalItems: 1,
-      hasMore: true,
-      chats: [chatInfo(2, 10)],
-    }),
-  ).toThrow(/más páginas/)
-  expect(() =>
     sessions.accept({
       t: 'sessions-page',
       listId: 'session-false-more',
@@ -1724,16 +777,6 @@ test('los ensambladores acotados rechazan todas las formas de transferencia cont
       sessions: [sessionInfo(2, 10)],
     }),
   ).toThrow(/más páginas/)
-  expect(() =>
-    chats.accept({
-      t: 'chats-page',
-      listId: 'chat-short',
-      page: 0,
-      totalItems: 2,
-      hasMore: false,
-      chats: [chatInfo(3, 10)],
-    }),
-  ).toThrow(/número de chats/)
   expect(() =>
     sessions.accept({
       t: 'sessions-page',
@@ -1745,10 +788,8 @@ test('los ensambladores acotados rechazan todas las formas de transferencia cont
     }),
   ).toThrow(/número de sesiones/)
 
-  expect(() => chats.inline([chatInfo(1, 10), chatInfo(2, 10), chatInfo(3, 10)])).toThrow(/items/)
   expect(() => sessions.inline([sessionInfo(1, 10), sessionInfo(2, 10), sessionInfo(3, 10)])).toThrow(/items/)
   expect(sessions.inline([sessionInfo(4, 10), sessionInfo(5, 10)])).toHaveLength(2)
-  expect(() => new ChatListAssembler(10, 100).inline([chatInfo(1, 100)])).toThrow(/bytes/)
   expect(() => new SessionListAssembler(10, 100).inline([sessionInfo(1, 100)])).toThrow(/bytes/)
 })
 
@@ -1850,20 +891,16 @@ test('la cola de escritura valida configuración y falla cerrada ante socket des
   destroyedQueue.dispose()
 })
 
-test('la API pública cubre controles PTY/chat, bytes crudos y bajas de listeners', async () => {
+test('la API pública cubre controles PTY, bytes crudos y bajas de listeners', async () => {
   await expect(client.connect()).resolves.toBeUndefined()
   expect(() => new DaemonClient(path, undefined, { requestTimeoutMs: 0 })).toThrow(/requestTimeoutMs/)
-  expect(() => new DaemonClient(path, undefined, { longRequestTimeoutMs: Number.NaN })).toThrow(/longRequestTimeoutMs/)
+  expect(() => new DaemonClient(path, undefined, { requestTimeoutMs: Number.NaN })).toThrow(/requestTimeoutMs/)
 
   const callbacks = [
     client.onSessions(vi.fn()),
     client.onAttached(vi.fn()),
     client.onOutput(vi.fn()),
     client.onStatus(vi.fn()),
-    client.onChats(vi.fn()),
-    client.onChatEvent(vi.fn()),
-    client.onChatTranscript(vi.fn()),
-    client.onChatTranscriptError(vi.fn()),
     client.onError(vi.fn()),
   ]
   for (const unsubscribe of callbacks) expect(unsubscribe()).toBe(true)
@@ -1880,188 +917,20 @@ test('la API pública cubre controles PTY/chat, bytes crudos y bajas de listener
   client.detach(sessionId)
   await client.kill(sessionId)
 
-  const chat = await client.chatCreate(process.cwd(), '', TEST_RUNTIME, 'native-compat')
-  await expect(client.chatHistoryBefore(chat.id, 1, 1)).resolves.toMatchObject({
-    id: chat.id,
-    beforeSeq: 1,
-    eventos: [],
-    secuencias: [],
-    hasOlder: false,
-  })
-  await expect(client.chatAprobar(chat.id, 'approval-missing', false, 'denegado en test')).rejects.toMatchObject({
-    code: 'UNKNOWN_RESOURCE',
-    retryable: false,
-  })
-  await expect(client.chatResponder(chat.id, 'question-missing', 'respuesta')).rejects.toMatchObject({
-    code: 'UNKNOWN_RESOURCE',
-    retryable: false,
-  })
-  client.chatDetener(chat.id)
-  client.chatRenombrar(chat.id, 'renombrado')
-  client.chatDesuscribir('fedcba9876543210')
-
-  await expect(client.chatInput(chat.id, 'x'.repeat(17 * 1024 * 1024))).rejects.toMatchObject({
+  await expect(client.kill('x'.repeat(17 * 1024 * 1024))).rejects.toMatchObject({
     code: 'INVALID_MESSAGE',
     retryable: false,
   })
-  await expect(
-    client.chatCreate(process.cwd(), 'x'.repeat(17 * 1024 * 1024), TEST_RUNTIME, 'native-compat'),
-  ).rejects.toThrow(/excede/)
 
   client.close()
-  const error = vi.fn()
-  client.onError(error)
-  expect(client.chatSuscribir(chat.id)).toBeNull()
-  expect(error).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('no negoció') }))
   client.list()
   client.inputBytes(sessionId, Uint8Array.from([1, 2, 3]))
-  await expect(client.chatAprobar(chat.id, 'approval', true, null)).rejects.toThrow(/no está conectado/)
-  await expect(client.chatResponder(chat.id, 'question', 'respuesta')).rejects.toThrow(/no está conectado/)
-  await expect(client.chatBorrar(chat.id)).rejects.toThrow(/no está conectado/)
-  await expect(client.chatInput(chat.id, 'sin conexión')).rejects.toMatchObject({
-    code: 'CLIENT_DISCONNECTED',
-    retryable: true,
-  })
   await expect(client.kill(sessionId)).rejects.toMatchObject({ code: 'CLIENT_DISCONNECTED', retryable: true })
-})
-
-test('rechaza resultados correlacionados del tipo equivocado e historiales semánticamente inválidos', async () => {
-  const token = 'd1'.repeat(32)
-  let historyCase = 0
-  const fake = await startFakeDaemon(
-    'estacion-client-wrong-results-',
-    token,
-    [
-      'request-response',
-      'sequenced-chat-replay',
-      'agent-runtimes',
-      'managed-worktrees',
-      'chat-subscriptions',
-      'backward-chat-pagination',
-    ],
-    (socket, id, command) => {
-      if (command.t === 'runtime-list') {
-        socket.write(encodeFrame({ t: 'response', id, ok: true }))
-      } else if (command.t === 'runtime-probe') {
-        socket.write(encodeFrame({ t: 'response', id, ok: true, result: { type: 'runtime-list', runtimes: [] } }))
-      } else if (command.t === 'chat-create') {
-        socket.write(encodeFrame({ t: 'response', id, ok: true, result: { type: 'runtime-probe', probes: [] } }))
-      } else if (command.t === 'chat-history-before') {
-        historyCase++
-        const requestedId = command.id as string
-        const result =
-          historyCase === 1
-            ? {
-                type: 'chat-history-page' as const,
-                id: 'fedcba9876543210',
-                beforeSeq: 1,
-                eventos: [],
-                secuencias: [],
-                hasOlder: false,
-              }
-            : historyCase === 2
-              ? {
-                  type: 'chat-history-page' as const,
-                  id: requestedId,
-                  beforeSeq: 1,
-                  eventos: [{ t: 'texto-final' as const, texto: 'seq mala' }],
-                  secuencias: [2],
-                  hasOlder: false,
-                }
-              : historyCase === 3
-                ? {
-                    type: 'chat-history-page' as const,
-                    id: requestedId,
-                    beforeSeq: 2,
-                    eventos: [{ t: 'texto-final' as const, texto: 'cursor corto' }],
-                    secuencias: [2],
-                    hasOlder: true,
-                  }
-                : historyCase === 4
-                  ? {
-                      type: 'chat-history-page' as const,
-                      id: requestedId,
-                      beforeSeq: 1,
-                      eventos: [
-                        { t: 'texto-final' as const, texto: 'uno' },
-                        { t: 'texto-final' as const, texto: 'dos' },
-                      ],
-                      secuencias: [1, 2],
-                      hasOlder: true,
-                    }
-                  : {
-                      type: 'chat-history-page' as const,
-                      id: requestedId,
-                      beforeSeq: 1,
-                      eventos: [
-                        { t: 'texto-final' as const, texto: 'uno' },
-                        { t: 'texto-final' as const, texto: 'dos' },
-                      ],
-                      secuencias: [1, 2],
-                      hasOlder: false,
-                    }
-        socket.write(encodeFrame({ t: 'response', id, ok: true, result }))
-      }
-    },
-  )
-  const subject = new DaemonClient(fake.path, token)
-  try {
-    await subject.connect()
-    await expect(subject.runtimeList()).rejects.toThrow(/runtime-list/)
-    await expect(subject.runtimeProbe()).rejects.toThrow(/runtime-probe/)
-    await expect(subject.chatCreate('/tmp', '', TEST_RUNTIME, 'managed-safe')).rejects.toThrow(/chat-created/)
-
-    const chatId = '0123456789abcdef'
-    await expect(subject.chatHistoryBefore(chatId, 3)).rejects.toThrow(/ausente o inválida/)
-    await expect(subject.chatHistoryBefore(chatId, 3)).rejects.toThrow(/secuencia inválida/)
-    await expect(subject.chatHistoryBefore(chatId, 4)).rejects.toThrow(/cursor solicitado/)
-    await expect(subject.chatHistoryBefore(chatId, 3)).rejects.toThrow(/hasOlder incoherente/)
-    await expect(subject.chatHistoryBefore(chatId, 3, 2)).resolves.toMatchObject({ secuencias: [1, 2] })
-  } finally {
-    subject.close()
-    await fake.close()
-  }
-})
-
-test('worktrees y cuarentena rechazan una respuesta de otro tipo en vez de fingir un resultado', async () => {
-  const token = 'd2'.repeat(32)
-  const fake = await startFakeDaemon(
-    'estacion-client-wrong-review-',
-    token,
-    [
-      'request-response',
-      'sequenced-chat-replay',
-      'agent-runtimes',
-      'managed-worktrees',
-      'managed-worktree-review',
-      'legacy-quarantine-maintenance',
-    ],
-    (socket, id) => {
-      socket.write(encodeFrame({ t: 'response', id, ok: true, result: { type: 'runtime-probe', probes: [] } }))
-    },
-  )
-  const subject = new DaemonClient(fake.path, token)
-  try {
-    await subject.connect()
-    await expect(subject.worktreeSourceInspect('/tmp')).rejects.toThrow(/worktree-source-inspection/)
-    await expect(subject.worktreeSourceInit('/tmp')).rejects.toThrow(/worktree-source-inspection/)
-    await expect(subject.worktreeDiff('0123456789abcdef')).rejects.toThrow(/worktree-diff/)
-    await expect(subject.legacyQuarantineSummary()).rejects.toThrow(/legacy-quarantine-summary/)
-    await expect(subject.legacyQuarantinePurge()).rejects.toThrow(/legacy-quarantine-summary/)
-  } finally {
-    subject.close()
-    await fake.close()
-  }
 })
 
 test('el handshake bloquea majors incompatibles y dependencias de capabilities inválidas', async () => {
   const token = 'd2'.repeat(32)
-  const invalidSets: ProtocolCapability[][] = [
-    ['request-response', 'sequenced-chat-replay', 'backward-chat-pagination'],
-    ['request-response', 'sequenced-chat-replay', 'managed-worktrees'],
-    ['request-response', 'sequenced-chat-replay', 'ephemeral-chat-deltas', 'managed-worktrees'],
-    ['request-response', 'sequenced-chat-replay', 'agent-runtimes', 'managed-worktree-review'],
-  ]
+  const invalidSets: ProtocolCapability[][] = [['authoritative-ui-commands'], ['binary-pty', 'session-attention']]
   for (const [index, capabilities] of invalidSets.entries()) {
     const fake = await startFakeDaemon(`estacion-client-capability-${index}-`, token, capabilities)
     const subject = new DaemonClient(fake.path, token)
@@ -2076,7 +945,7 @@ test('el handshake bloquea majors incompatibles y dependencias de capabilities i
   const incompatibleMajor = await startFakeDaemon(
     'estacion-client-major-',
     token,
-    ['request-response', 'sequenced-chat-replay'],
+    ['request-response'],
     undefined,
     PROTOCOL_MINOR,
     PROTOCOL_MAJOR + 1,
@@ -2087,24 +956,6 @@ test('el handshake bloquea majors incompatibles y dependencias de capabilities i
   } finally {
     subject.close()
     await incompatibleMajor.close()
-  }
-})
-
-test('rechaza un daemon 3.6 que anuncia mantenimiento de cuarentena reservado para 3.7', async () => {
-  const token = 'd3'.repeat(32)
-  const fake = await startFakeDaemon(
-    'estacion-client-quarantine-minor-',
-    token,
-    ['request-response', 'sequenced-chat-replay', 'legacy-quarantine-maintenance'],
-    undefined,
-    6,
-  )
-  const subject = new DaemonClient(fake.path, token)
-  try {
-    await expect(subject.connect()).rejects.toThrow(/capabilities/)
-  } finally {
-    subject.close()
-    await fake.close()
   }
 })
 
@@ -2125,7 +976,7 @@ test('rechaza un daemon 3.7 que anuncia la atención reservada para 3.8', async 
   const fake = await startFakeDaemon(
     'ec-attention-minor-',
     token,
-    ['request-response', 'sequenced-chat-replay', 'session-attention'],
+    ['request-response', 'session-attention'],
     undefined,
     7,
   )
@@ -2145,7 +996,7 @@ test('con un daemon 3.7 crea terminales con la forma de siempre y no marca nada 
   const fake = await startFakeDaemon(
     'ec-attention-old-',
     token,
-    ['request-response', 'sequenced-chat-replay', 'legacy-quarantine-maintenance'],
+    ['request-response'],
     (_socket, _id, command) => commands.push(command),
     7,
   )
@@ -2171,7 +1022,7 @@ test('con un daemon 3.8 envía prefill y attention-seen y entrega la lista de es
   const fake = await startFakeDaemon(
     'ec-attention-new-',
     token,
-    ['request-response', 'sequenced-chat-replay', 'session-attention'],
+    ['request-response', 'session-attention'],
     (socket, _id, command) => {
       commands.push(command)
       if (command.t === 'list') socket.write(encodeFrame({ t: 'session-attention', states: [ATENCION] }))
@@ -2211,7 +1062,7 @@ test.each([
   const fake = await startFakeDaemon(
     'ec-arranque-',
     token,
-    ['request-response', 'sequenced-chat-replay', 'session-attention'],
+    ['request-response', 'session-attention'],
     (_socket, _id, command) => commands.push(command),
     minor,
   )
@@ -2239,7 +1090,7 @@ test.each([
   const fake = await startFakeDaemon(
     'ec-encabezado-',
     token,
-    ['request-response', 'sequenced-chat-replay'],
+    ['request-response'],
     (_socket, _id, command) => commands.push(command),
     minor,
   )
@@ -2264,7 +1115,7 @@ test.each([
   const fake = await startFakeDaemon(
     'ec-ultimo-',
     token,
-    ['request-response', 'sequenced-chat-replay'],
+    ['request-response'],
     (socket, id) =>
       socket.write(encodeFrame({ t: 'response', id, ok: true, result: { type: 'last-command', command: 'npm test' } })),
     minor,
@@ -2279,13 +1130,45 @@ test.each([
   }
 })
 
+test('la mesa: pide el vistazo y responde, solo si el daemon la negoció', async () => {
+  const token = 'd4'.repeat(32)
+  const vistazo = {
+    type: 'peek',
+    lineas: ['hola'] as string[],
+    seq: 3,
+    responde: true,
+  } as const
+  const commands: FakeCommand[] = []
+  const fake = await startFakeDaemon('ec-mesa-', token, ['request-response', 'desk'], (socket, id, command) => {
+    commands.push(command)
+    const result =
+      command.t === 'peek'
+        ? { ...vistazo, lineas: [...vistazo.lineas] }
+        : ({ type: 'reply', rechazo: 'cambio' } as const)
+    socket.write(encodeFrame({ t: 'response', id, ok: true, result }))
+  })
+  const subject = new DaemonClient(fake.path, token)
+  const id = '0123456789abcdef'
+  const respuesta = { seq: 3, texto: 'sigue' }
+  try {
+    await expect(subject.peek(id)).rejects.toThrow(/no está conectado/)
+    await subject.connect()
+    await expect(subject.peek(id)).resolves.toEqual(vistazo)
+    await expect(subject.reply(id, respuesta)).resolves.toBe('cambio')
+    expect(commands).toEqual([
+      { t: 'peek', id },
+      { t: 'reply', id, ...respuesta },
+    ])
+  } finally {
+    subject.close()
+    await fake.close()
+  }
+})
+
 test('un estado de atención no negociado es una violación del protocolo', async () => {
   const token = 'd4'.repeat(32)
-  const fake = await startFakeDaemon(
-    'ec-attention-unasked-',
-    token,
-    ['request-response', 'sequenced-chat-replay'],
-    (socket) => socket.write(encodeFrame({ t: 'session-attention', states: [ATENCION] })),
+  const fake = await startFakeDaemon('ec-attention-unasked-', token, ['request-response'], (socket) =>
+    socket.write(encodeFrame({ t: 'session-attention', states: [ATENCION] })),
   )
   const subject = new DaemonClient(fake.path, token)
   const onAttention = vi.fn()
@@ -2320,7 +1203,7 @@ test('el handshake rechaza initialized no correlacionado y mensajes prematuros',
               id: 'initialize-equivocado',
               protocol: { major: PROTOCOL_MAJOR, minor: PROTOCOL_MINOR },
               daemon: { name: 'estacion-daemon', version: 'wrong-id' },
-              capabilities: ['request-response', 'sequenced-chat-replay'],
+              capabilities: ['request-response'],
             }),
           )
         }
@@ -2354,10 +1237,7 @@ test('el handshake rechaza initialized no correlacionado y mensajes prematuros',
 
 test('un token local ausente bloquea reconexión antes de enviar initialize', async () => {
   const token = 'd4'.repeat(32)
-  const fake = await startFakeDaemon('estacion-client-no-local-token-', token, [
-    'request-response',
-    'sequenced-chat-replay',
-  ])
+  const fake = await startFakeDaemon('estacion-client-no-local-token-', token, ['request-response'])
   const subject = new DaemonClient(fake.path)
   try {
     await expect(subject.connect()).rejects.toMatchObject({ code: 'ENOENT' })
@@ -2373,10 +1253,7 @@ test('una trama fatal o un mensaje server malformado bloquean reconexión', asyn
     ['fatal-frame', Buffer.from([0, 0, 0, 1, 0x7f])],
     ['bad-message', encodeFrame({ t: 'sessions', sessions: [{ id: 'inválido' }] } as never)],
   ] as const) {
-    const fake = await startFakeDaemon(`estacion-client-${prefix}-`, token, [
-      'request-response',
-      'sequenced-chat-replay',
-    ])
+    const fake = await startFakeDaemon(`estacion-client-${prefix}-`, token, ['request-response'])
     const subject = new DaemonClient(fake.path, token)
     const errors = vi.fn()
     const statuses = vi.fn()
@@ -2397,17 +1274,12 @@ test('una trama fatal o un mensaje server malformado bloquean reconexión', asyn
 
 test('notificaciones de listas corruptas y errores del daemon se tipan sin entregar parciales', async () => {
   const token = 'd6'.repeat(32)
-  const fake = await startFakeDaemon('estacion-client-bad-notifications-', token, [
-    'request-response',
-    'sequenced-chat-replay',
-  ])
+  const fake = await startFakeDaemon('estacion-client-bad-notifications-', token, ['request-response'])
   const subject = new DaemonClient(fake.path, token)
   const errors = vi.fn()
   const sessions = vi.fn()
-  const chatsListener = vi.fn()
   subject.onError(errors)
   subject.onSessions(sessions)
-  subject.onChats(chatsListener)
   try {
     await subject.connect()
     const peer = fake.peers.values().next().value!
@@ -2422,25 +1294,10 @@ test('notificaciones de listas corruptas y errores del daemon se tipan sin entre
           sessions: [],
         }),
         encodeFrame({
-          t: 'chats-page',
-          listId: 'bad-chat-order',
-          page: 1,
-          totalItems: 0,
-          hasMore: false,
-          chats: [],
-        }),
-        encodeFrame({
           t: 'session-list-error',
           listId: 'sessions-remote-error',
           code: 'OVERLOADED',
           message: 'sesiones demasiado grandes',
-          retryable: true,
-        }),
-        encodeFrame({
-          t: 'chat-list-error',
-          listId: 'chats-remote-error',
-          code: 'OVERLOADED',
-          message: 'chats demasiado grandes',
           retryable: true,
         }),
         encodeFrame({
@@ -2451,16 +1308,13 @@ test('notificaciones de listas corruptas y errores del daemon se tipan sin entre
         }),
       ]),
     )
-    await vi.waitFor(() => expect(errors).toHaveBeenCalledTimes(5))
+    await vi.waitFor(() => expect(errors).toHaveBeenCalledTimes(3))
     expect(errors.mock.calls.map(([error]) => (error as { code?: string }).code)).toEqual([
       'INVALID_MESSAGE',
-      'INVALID_MESSAGE',
-      'OVERLOADED',
       'OVERLOADED',
       'INTERNAL_ERROR',
     ])
     expect(sessions).not.toHaveBeenCalled()
-    expect(chatsListener).not.toHaveBeenCalled()
     await expect(subject.connect()).resolves.toBeUndefined()
   } finally {
     subject.close()
@@ -2474,16 +1328,16 @@ test('el límite de errores correlacionados conserva memoria acotada y deduplica
   const fake = await startFakeDaemon(
     'estacion-client-correlated-cap-',
     token,
-    ['request-response', 'sequenced-chat-replay', 'agent-runtimes'],
+    ['request-response'],
     (socket, id, command) => {
-      if (command.t !== 'runtime-list') return
+      if (command.t !== 'last-command') return
       ids.push(id)
       socket.write(
         encodeFrame({
           t: 'response',
           id,
           ok: false,
-          error: { code: 'RUNTIME_UNAVAILABLE', message: 'fallo esperado', retryable: true },
+          error: { code: 'UNKNOWN_RESOURCE', message: 'fallo esperado', retryable: true },
         }),
       )
     },
@@ -2493,7 +1347,9 @@ test('el límite de errores correlacionados conserva memoria acotada y deduplica
   subject.onError(errors)
   try {
     await subject.connect()
-    const results = await Promise.allSettled(Array.from({ length: 4_100 }, () => subject.runtimeList()))
+    const results = await Promise.allSettled(
+      Array.from({ length: 4_100 }, () => subject.lastCommand('0123456789abcdef')),
+    )
     expect(results.every((result) => result.status === 'rejected')).toBe(true)
     expect(ids).toHaveLength(4_100)
 
@@ -2503,14 +1359,14 @@ test('el límite de errores correlacionados conserva memoria acotada y deduplica
         encodeFrame({
           t: 'error',
           requestId: ids[0]!,
-          code: 'RUNTIME_UNAVAILABLE',
+          code: 'UNKNOWN_RESOURCE',
           message: 'el más antiguo ya fue evacuado',
           retryable: true,
         }),
         encodeFrame({
           t: 'error',
           requestId: ids.at(-1)!,
-          code: 'RUNTIME_UNAVAILABLE',
+          code: 'UNKNOWN_RESOURCE',
           message: 'el reciente sigue correlacionado',
           retryable: true,
         }),
@@ -2521,252 +1377,6 @@ test('el límite de errores correlacionados conserva memoria acotada y deduplica
   } finally {
     subject.close()
     await fake.close()
-  }
-})
-
-test('replay explícito falla cerrado ante high-watermarks, secuencias y duplicados contradictorios', async () => {
-  const token = 'd8'.repeat(32)
-  const chatId = '0123456789abcdef'
-  let subscribeCase = 0
-  const fake = await startFakeDaemon(
-    'estacion-client-semantic-replay-',
-    token,
-    [
-      'request-response',
-      'sequenced-chat-replay',
-      'chat-subscriptions',
-      'backward-chat-pagination',
-      'ephemeral-chat-deltas',
-    ],
-    (socket, id, command) => {
-      if (command.t !== 'chat-subscribe') {
-        socket.write(encodeFrame({ t: 'response', id, ok: true }))
-        return
-      }
-      subscribeCase++
-      const subscriptionId = command.subscriptionId as string
-      if (subscribeCase === 1) {
-        socket.write(
-          encodeFrame({
-            t: 'chat-tail',
-            id: chatId,
-            subscriptionId,
-            eventos: [],
-            secuencias: [],
-            throughSeq: 1,
-            hasOlder: false,
-          }),
-        )
-      } else if (subscribeCase === 2) {
-        socket.write(
-          encodeFrame({
-            t: 'chat-transcript',
-            id: chatId,
-            subscriptionId,
-            eventos: [{ t: 'texto-final', texto: 'fuera de orden' }],
-            secuencias: [2],
-            nextSeq: 2,
-            hasMore: false,
-          }),
-        )
-      } else if (subscribeCase === 3) {
-        socket.write(
-          encodeFrame({
-            t: 'chat-transcript',
-            id: chatId,
-            subscriptionId,
-            eventos: [],
-            secuencias: [],
-            nextSeq: 1,
-            hasMore: false,
-          }),
-        )
-      } else if (subscribeCase === 4) {
-        socket.write(
-          Buffer.concat([
-            encodeFrame({
-              t: 'chat-event',
-              id: chatId,
-              subscriptionId,
-              seq: 1,
-              evento: { t: 'texto-final', texto: 'primero' },
-            }),
-            encodeFrame({
-              t: 'chat-event',
-              id: chatId,
-              subscriptionId,
-              seq: 1,
-              evento: { t: 'texto-final', texto: 'contradictorio' },
-            }),
-          ]),
-        )
-      } else if (subscribeCase === 5) {
-        socket.write(
-          encodeFrame({
-            t: 'chat-tail',
-            id: chatId,
-            subscriptionId,
-            eventos: [
-              { t: 'texto-final', texto: 'uno' },
-              { t: 'texto-final', texto: 'tres' },
-            ],
-            secuencias: [1, 3],
-            throughSeq: 3,
-            hasOlder: false,
-          }),
-        )
-      } else {
-        socket.write(
-          Buffer.concat([
-            encodeFrame({
-              t: 'chat-tail',
-              id: chatId,
-              subscriptionId,
-              eventos: [],
-              secuencias: [],
-              throughSeq: 0,
-              hasOlder: false,
-            }),
-            encodeFrame({
-              t: 'chat-delta',
-              id: chatId,
-              subscriptionId,
-              evento: { t: 'texto-parcial', delta: 'delta live' },
-            }),
-          ]),
-        )
-      }
-      socket.write(encodeFrame({ t: 'response', id, ok: true }))
-    },
-  )
-  const subject = new DaemonClient(fake.path, token)
-  const transcriptErrors = vi.fn()
-  const transcript = vi.fn()
-  const live = vi.fn()
-  subject.onChatTranscriptError(transcriptErrors)
-  subject.onChatTranscript(transcript)
-  subject.onChatEvent(live)
-  try {
-    await subject.connect()
-    subject.chatSuscribir(chatId)
-    await vi.waitFor(() => expect(transcriptErrors).toHaveBeenCalledTimes(1))
-    subject.chatSuscribir(chatId, 0)
-    await vi.waitFor(() => expect(transcriptErrors).toHaveBeenCalledTimes(2))
-    subject.chatSuscribir(chatId, 0)
-    await vi.waitFor(() => expect(transcriptErrors).toHaveBeenCalledTimes(3))
-    subject.chatSuscribir(chatId, 0)
-    await vi.waitFor(() => expect(transcriptErrors).toHaveBeenCalledTimes(4))
-    subject.chatSuscribir(chatId)
-    await vi.waitFor(() => expect(transcriptErrors).toHaveBeenCalledTimes(5))
-
-    subject.chatSuscribir(chatId)
-    await vi.waitFor(() => expect(transcript).toHaveBeenCalledWith(chatId, [], 0, 0, false))
-    await vi.waitFor(() => expect(live).toHaveBeenCalledWith(chatId, { t: 'texto-parcial', delta: 'delta live' }, null))
-    expect(transcriptErrors.mock.calls.map(([, error]) => (error as { code?: string }).code)).toEqual([
-      'INVALID_MESSAGE',
-      'INVALID_MESSAGE',
-      'INVALID_MESSAGE',
-      'INVALID_MESSAGE',
-      'INVALID_MESSAGE',
-    ])
-  } finally {
-    subject.close()
-    await fake.close()
-  }
-})
-
-test('notificaciones chat no negociadas o sin subscriptionId destruyen la conexión', async () => {
-  const token = 'd9'.repeat(32)
-  const chatId = '0123456789abcdef'
-  const scenarios: Array<{
-    prefix: string
-    capabilities: ProtocolCapability[]
-    notify: (socket: Socket, command: FakeCommand) => void
-  }> = [
-    {
-      prefix: 'tail-without-capability',
-      capabilities: ['request-response', 'sequenced-chat-replay', 'chat-subscriptions'],
-      notify: (socket, command) => {
-        socket.write(
-          encodeFrame({
-            t: 'chat-tail',
-            id: chatId,
-            subscriptionId: command.subscriptionId as string,
-            eventos: [],
-            secuencias: [],
-            throughSeq: 0,
-            hasOlder: false,
-          }),
-        )
-      },
-    },
-    {
-      prefix: 'delta-without-capability',
-      capabilities: ['request-response', 'sequenced-chat-replay', 'chat-subscriptions'],
-      notify: (socket, command) => {
-        socket.write(
-          encodeFrame({
-            t: 'chat-delta',
-            id: chatId,
-            subscriptionId: command.subscriptionId as string,
-            evento: { t: 'pensamiento', texto: 'no negociado' },
-          }),
-        )
-      },
-    },
-    {
-      prefix: 'event-without-subscription',
-      capabilities: ['request-response', 'sequenced-chat-replay', 'chat-subscriptions', 'ephemeral-chat-deltas'],
-      notify: (socket) => {
-        socket.write(
-          encodeFrame({
-            t: 'chat-event',
-            id: chatId,
-            seq: 1,
-            evento: { t: 'texto-final', texto: 'sin subscriptionId' },
-          }),
-        )
-      },
-    },
-    {
-      prefix: 'legacy-with-subscription',
-      capabilities: ['request-response', 'sequenced-chat-replay'],
-      notify: (socket) => {
-        socket.write(
-          encodeFrame({
-            t: 'chat-event',
-            id: chatId,
-            subscriptionId: 'ilegal-en-legacy',
-            seq: 1,
-            evento: { t: 'texto-final', texto: 'subscriptionId incompatible' },
-          }),
-        )
-      },
-    },
-  ]
-
-  for (const scenario of scenarios) {
-    const fake = await startFakeDaemon(
-      `estacion-client-${scenario.prefix}-`,
-      token,
-      scenario.capabilities,
-      (socket, id, command) => {
-        if (command.t === 'chat-subscribe' || command.t === 'chat-abrir') scenario.notify(socket, command)
-        socket.write(encodeFrame({ t: 'response', id, ok: true }))
-      },
-    )
-    const subject = new DaemonClient(fake.path, token)
-    const errors = vi.fn()
-    subject.onError(errors)
-    try {
-      await subject.connect()
-      subject.chatSuscribir(chatId)
-      await vi.waitFor(() => expect(errors).toHaveBeenCalledWith(expect.objectContaining({ code: 'INVALID_MESSAGE' })))
-      await vi.waitFor(() => expect(fake.peers.size).toBe(0))
-    } finally {
-      subject.close()
-      await fake.close()
-    }
   }
 })
 
@@ -2861,7 +1471,7 @@ test('snapshots PTY malformados fallan cerrados en cada frontera del ensamblado'
   ]
 
   for (const [index, scenario] of scenarios.entries()) {
-    const capabilities: ProtocolCapability[] = ['request-response', 'sequenced-chat-replay']
+    const capabilities: ProtocolCapability[] = ['request-response']
     if (scenario.chunked) capabilities.push('chunked-pty-snapshot')
     const fake = await startFakeDaemon(`ecs-${index}-`, token, capabilities)
     const subject = new DaemonClient(fake.path, token)
@@ -2879,19 +1489,28 @@ test('snapshots PTY malformados fallan cerrados en cada frontera del ensamblado'
   }
 })
 
-test('el handshake silencioso vence su plazo sin quedar colgado', async () => {
+test.each([undefined, 10_000])('el handshake silencioso vence su plazo (%s) sin quedar colgado', async (plazo) => {
   const token = 'db'.repeat(32)
   vi.useFakeTimers({ toFake: ['setTimeout'] })
   try {
     const silent = await startRawDaemon('ect-', () => {})
-    const handshakeClient = new DaemonClient(silent.path, token)
+    const handshakeClient = new DaemonClient(
+      silent.path,
+      token,
+      plazo === undefined ? {} : { handshakeTimeoutMs: plazo },
+    )
     const connecting = handshakeClient.connect()
+    let vencido = false
+    connecting.catch(() => (vencido = true))
     for (let attempt = 0; attempt < 20 && silent.peers.size === 0; attempt++) {
       await new Promise<void>((resolve) => setImmediate(resolve))
     }
     expect(silent.peers.size).toBe(1)
-    vi.advanceTimersByTime(2_000)
-    await expect(connecting).rejects.toThrow(/initialize a tiempo/)
+    vi.advanceTimersByTime((plazo ?? 2_000) - 1)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    expect(vencido).toBe(false)
+    vi.advanceTimersByTime(1)
+    await expect(connecting).rejects.toMatchObject({ code: 'REQUEST_TIMEOUT', retryable: true })
     handshakeClient.close()
     await silent.close()
   } finally {
@@ -2914,23 +1533,20 @@ test('la cola integrada corta una ráfaga que el peer dejó de leer', async () =
             id: message.id,
             protocol: { major: PROTOCOL_MAJOR, minor: PROTOCOL_MINOR },
             daemon: { name: 'estacion-daemon', version: 'backpressure-test' },
-            capabilities: ['request-response', 'sequenced-chat-replay', 'agent-runtimes'],
+            capabilities: ['request-response'],
           }),
           () => socket.pause(),
         )
       }
     })
   })
-  const subject = new DaemonClient(raw.path, token, { longRequestTimeoutMs: 5_000 })
+  const subject = new DaemonClient(raw.path, token, { requestTimeoutMs: 5_000 })
   const errors = vi.fn()
   subject.onError(errors)
   try {
     await subject.connect()
-    const prompt = 'x'.repeat(250 * 1024)
-    const results = await Promise.allSettled(
-      Array.from({ length: 64 }, () => subject.chatCreate('/tmp', prompt, TEST_RUNTIME, 'native-compat')),
-    )
-    expect(results.some((result) => result.status === 'rejected')).toBe(true)
+    const pegado = 'x'.repeat(250 * 1024)
+    for (let i = 0; i < 64; i++) subject.input('0123456789abcdef', pegado)
     expect(errors).toHaveBeenCalledWith(expect.objectContaining({ code: 'OVERLOADED' }))
   } finally {
     subject.close()
@@ -2940,16 +1556,11 @@ test('la cola integrada corta una ráfaga que el peer dejó de leer', async () =
 
 test('desconectar con un request pendiente lo rechaza inmediatamente', async () => {
   const token = 'dd'.repeat(32)
-  const fake = await startFakeDaemon(
-    'ecr-',
-    token,
-    ['request-response', 'sequenced-chat-replay', 'agent-runtimes'],
-    () => {},
-  )
+  const fake = await startFakeDaemon('ecr-', token, ['request-response'], () => {})
   const subject = new DaemonClient(fake.path, token, { requestTimeoutMs: 10_000 })
   try {
     await subject.connect()
-    const pending = subject.runtimeList()
+    const pending = subject.lastCommand('0123456789abcdef')
     await new Promise<void>((resolve) => setImmediate(resolve))
     fake.peers.values().next().value!.destroy()
     await expect(pending).rejects.toThrow(/desconectó/)
@@ -2959,662 +1570,14 @@ test('desconectar con un request pendiente lo rechaza inmediatamente', async () 
   }
 })
 
-test('un replay largo evacua y compacta su ventana local sin perder el tail autoritativo', async () => {
-  const token = 'de'.repeat(32)
-  const chatId = '0123456789abcdef'
-  const total = 4_300
-  const fake = await startFakeDaemon(
-    'ecl-',
-    token,
-    ['request-response', 'sequenced-chat-replay', 'chat-subscriptions'],
-    (socket, id, command) => {
-      if (command.t !== 'chat-subscribe') {
-        socket.write(encodeFrame({ t: 'response', id, ok: true }))
-        return
-      }
-      const subscriptionId = command.subscriptionId as string
-      for (let start = 1; start <= total; start += MAX_TRANSCRIPT_PAGE_EVENTS) {
-        const end = Math.min(total, start + MAX_TRANSCRIPT_PAGE_EVENTS - 1)
-        const secuencias = Array.from({ length: end - start + 1 }, (_, index) => start + index)
-        socket.write(
-          encodeFrame({
-            t: 'chat-transcript',
-            id: chatId,
-            subscriptionId,
-            eventos: secuencias.map((seq) => ({ t: 'texto-final' as const, texto: `evento-${seq}` })),
-            secuencias,
-            nextSeq: end,
-            hasMore: end < total,
-          }),
-        )
-      }
-      socket.write(encodeFrame({ t: 'response', id, ok: true }))
-    },
-  )
-  const subject = new DaemonClient(fake.path, token)
-  const transcript = vi.fn()
-  subject.onChatTranscript(transcript)
-  try {
-    await subject.connect()
-    subject.chatSuscribir(chatId, 0)
-    await vi.waitFor(() => expect(transcript).toHaveBeenCalledTimes(1))
-    const [, events, startSeq, nextSeq, truncated] = transcript.mock.lastCall as [
-      string,
-      ChatEvent[],
-      number,
-      number,
-      boolean,
-    ]
-    expect(events).toHaveLength(MAX_TRANSCRIPT_PAGE_EVENTS)
-    expect(events[0]).toEqual({ t: 'texto-final', texto: 'evento-4101' })
-    expect(events.at(-1)).toEqual({ t: 'texto-final', texto: 'evento-4300' })
-    expect({ startSeq, nextSeq, truncated }).toEqual({ startSeq: 0, nextSeq: total, truncated: true })
-  } finally {
-    subject.close()
-    await fake.close()
-  }
-})
-
-test('legacy coalesce el mismo chat y permite cancelar el siguiente antes de ocupar el wire', async () => {
-  const token = 'df'.repeat(32)
-  const chatA = '0123456789abcdef'
-  const chatB = 'fedcba9876543210'
-  let firstRequestId = ''
-  let firstCommand: FakeCommand | undefined
-  const fake = await startFakeDaemon(
-    'ecco-',
-    token,
-    ['request-response', 'sequenced-chat-replay', 'ephemeral-chat-deltas'],
-    (_socket, id, command) => {
-      if (command.t === 'chat-abrir' && firstCommand === undefined) {
-        firstRequestId = id
-        firstCommand = command
-      }
-    },
-    1,
-  )
-  const subject = new DaemonClient(fake.path, token)
-  const transcript = vi.fn()
-  const live = vi.fn()
-  subject.onChatTranscript(transcript)
-  subject.onChatEvent(live)
-  try {
-    await subject.connect()
-    subject.chatSuscribir(chatA)
-    await vi.waitFor(() => expect(firstCommand).toMatchObject({ t: 'chat-abrir', id: chatA }))
-
-    subject.chatSuscribir(chatB)
-    subject.chatDesuscribir(chatB)
-    subject.chatSuscribir(chatA)
-
-    const peer = fake.peers.values().next().value!
-    peer.write(
-      Buffer.concat([
-        encodeFrame({
-          t: 'chat-transcript',
-          id: chatA,
-          eventos: [],
-          secuencias: [],
-          nextSeq: 0,
-          hasMore: false,
-        }),
-        encodeFrame({ t: 'response', id: firstRequestId, ok: true }),
-        encodeFrame({
-          t: 'chat-delta',
-          id: chatA,
-          evento: { t: 'pensamiento', texto: 'legacy live' },
-        }),
-        encodeFrame({
-          t: 'chat-event',
-          id: chatA,
-          seq: 1,
-          evento: { t: 'texto-final', texto: 'durable live' },
-        }),
-      ]),
-    )
-    await vi.waitFor(() => expect(transcript).toHaveBeenCalledWith(chatA, [], 0, 0, false))
-    await vi.waitFor(() => expect(live).toHaveBeenCalledWith(chatA, { t: 'pensamiento', texto: 'legacy live' }, null))
-    expect(live).toHaveBeenCalledWith(chatA, { t: 'texto-final', texto: 'durable live' }, 1)
-  } finally {
-    subject.close()
-    await fake.close()
-  }
-})
-
-test('legacy libera el wire si chat-abrir termina sin página o responde con error', async () => {
-  const token = 'e0'.repeat(32)
-  const chatId = '0123456789abcdef'
-  for (const [prefix, ok] of [
-    ['empty-success', true],
-    ['request-error', false],
-  ] as const) {
-    const fake = await startFakeDaemon(
-      `eclr-${prefix === 'empty-success' ? 's' : 'e'}-`,
-      token,
-      ['request-response', 'sequenced-chat-replay'],
-      (socket, id, command) => {
-        if (command.t !== 'chat-abrir') return
-        socket.write(
-          ok
-            ? encodeFrame({ t: 'response', id, ok: true })
-            : encodeFrame({
-                t: 'response',
-                id,
-                ok: false,
-                error: { code: 'INTERNAL_ERROR', message: 'abrir falló', retryable: false },
-              }),
-        )
-      },
-      1,
-    )
-    const subject = new DaemonClient(fake.path, token)
-    const transcriptError = vi.fn()
-    subject.onChatTranscriptError(transcriptError)
-    try {
-      await subject.connect()
-      subject.chatSuscribir(chatId)
-      await vi.waitFor(() => expect(transcriptError).toHaveBeenCalledWith(chatId, expect.any(Error)))
-      expect((transcriptError.mock.lastCall?.[1] as Error).message).toMatch(ok ? /sin entregar/ : /abrir falló/)
-    } finally {
-      subject.close()
-      await fake.close()
-    }
-  }
-})
-
-test('legacy propaga un error de la página siguiente y no deja el replay atascado', async () => {
-  const token = 'e1'.repeat(32)
-  const chatId = '0123456789abcdef'
-  let page = 0
-  const fake = await startFakeDaemon(
-    'eclp-',
-    token,
-    ['request-response', 'sequenced-chat-replay'],
-    (socket, id, command) => {
-      if (command.t !== 'chat-abrir') return
-      page++
-      if (page === 1) {
-        socket.write(
-          Buffer.concat([
-            encodeFrame({
-              t: 'chat-transcript',
-              id: chatId,
-              eventos: [{ t: 'texto-final', texto: 'primera página' }],
-              secuencias: [1],
-              nextSeq: 1,
-              hasMore: true,
-            }),
-            encodeFrame({ t: 'response', id, ok: true }),
-          ]),
-        )
-      } else {
-        socket.write(
-          encodeFrame({
-            t: 'response',
-            id,
-            ok: false,
-            error: { code: 'OVERLOADED', message: 'segunda página falló', retryable: true },
-          }),
-        )
-      }
-    },
-    1,
-  )
-  const subject = new DaemonClient(fake.path, token)
-  const transcriptError = vi.fn()
-  subject.onChatTranscriptError(transcriptError)
-  try {
-    await subject.connect()
-    subject.chatSuscribir(chatId)
-    await vi.waitFor(() =>
-      expect(transcriptError).toHaveBeenCalledWith(
-        chatId,
-        expect.objectContaining({ code: 'OVERLOADED', message: 'segunda página falló' }),
-      ),
-    )
-    expect(page).toBe(2)
-  } finally {
-    subject.close()
-    await fake.close()
-  }
-})
-
-test('una respuesta tardía de subscribe no cancela la suscripción nueva', async () => {
-  const token = 'e2'.repeat(32)
-  const chatA = '0123456789abcdef'
-  const chatB = 'fedcba9876543210'
-  let held: { socket: Socket; id: string } | undefined
-  const fake = await startFakeDaemon(
-    'ecss-',
-    token,
-    ['request-response', 'sequenced-chat-replay', 'chat-subscriptions', 'backward-chat-pagination'],
-    (socket, id, command) => {
-      if (command.t !== 'chat-subscribe') {
-        socket.write(encodeFrame({ t: 'response', id, ok: true }))
-        return
-      }
-      if (command.id === chatA) {
-        held = { socket, id }
-        return
-      }
-      const subscriptionId = command.subscriptionId as string
-      socket.write(
-        Buffer.concat([
-          encodeFrame({
-            t: 'chat-tail',
-            id: chatB,
-            subscriptionId,
-            eventos: [],
-            secuencias: [],
-            throughSeq: 0,
-            hasOlder: false,
-          }),
-          encodeFrame({ t: 'response', id, ok: true }),
-        ]),
-      )
-      held?.socket.write(
-        encodeFrame({
-          t: 'response',
-          id: held.id,
-          ok: false,
-          error: { code: 'INTERNAL_ERROR', message: 'respuesta vieja', retryable: false },
-        }),
-      )
-    },
-  )
-  const subject = new DaemonClient(fake.path, token)
-  const transcript = vi.fn()
-  const transcriptError = vi.fn()
-  subject.onChatTranscript(transcript)
-  subject.onChatTranscriptError(transcriptError)
-  try {
-    await subject.connect()
-    subject.chatSuscribir(chatA)
-    await vi.waitFor(() => expect(held).toBeDefined())
-    subject.chatSuscribir(chatB)
-    await vi.waitFor(() => expect(transcript).toHaveBeenCalledWith(chatB, [], 0, 0, false))
-    await new Promise<void>((resolve) => setImmediate(resolve))
-    expect(transcriptError).not.toHaveBeenCalled()
-  } finally {
-    subject.close()
-    await fake.close()
-  }
-})
-
-test('deltas y páginas stale se ignoran durante y después del replay vigente', async () => {
-  const token = 'e3'.repeat(32)
-  const chatId = '0123456789abcdef'
-  let subscribeCount = 0
-  let firstHeld: { socket: Socket; id: string; subscriptionId: string } | undefined
-  const fake = await startFakeDaemon(
-    'ecstale-',
-    token,
-    [
-      'request-response',
-      'sequenced-chat-replay',
-      'chat-subscriptions',
-      'backward-chat-pagination',
-      'ephemeral-chat-deltas',
-    ],
-    (socket, id, command) => {
-      if (command.t !== 'chat-subscribe') {
-        socket.write(encodeFrame({ t: 'response', id, ok: true }))
-        return
-      }
-      subscribeCount++
-      const subscriptionId = command.subscriptionId as string
-      if (subscribeCount === 1) {
-        firstHeld = { socket, id, subscriptionId }
-        return
-      }
-      const event = { t: 'texto-final' as const, texto: 'mismo payload' }
-      socket.write(
-        Buffer.concat([
-          encodeFrame({ t: 'chat-event', id: chatId, subscriptionId, seq: 1, evento: event }),
-          encodeFrame({ t: 'chat-event', id: chatId, subscriptionId, seq: 1, evento: event }),
-          encodeFrame({
-            t: 'chat-transcript',
-            id: chatId,
-            subscriptionId,
-            eventos: [event],
-            secuencias: [1],
-            nextSeq: 1,
-            hasMore: false,
-          }),
-          encodeFrame({ t: 'response', id, ok: true }),
-        ]),
-      )
-    },
-  )
-  const subject = new DaemonClient(fake.path, token)
-  const transcript = vi.fn()
-  const live = vi.fn()
-  const errors = vi.fn()
-  subject.onChatTranscript(transcript)
-  subject.onChatEvent(live)
-  subject.onError(errors)
-  try {
-    await subject.connect()
-    subject.chatSuscribir(chatId)
-    await vi.waitFor(() => expect(firstHeld).toBeDefined())
-    const held = firstHeld!
-    held.socket.write(
-      Buffer.concat([
-        encodeFrame({
-          t: 'chat-delta',
-          id: chatId,
-          subscriptionId: 'stale-subscription',
-          evento: { t: 'texto-parcial', delta: 'stale' },
-        }),
-        encodeFrame({
-          t: 'chat-delta',
-          id: chatId,
-          subscriptionId: held.subscriptionId,
-          evento: { t: 'texto-parcial', delta: 'durante replay' },
-        }),
-        encodeFrame({
-          t: 'chat-tail',
-          id: chatId,
-          subscriptionId: held.subscriptionId,
-          eventos: [],
-          secuencias: [],
-          throughSeq: 0,
-          hasOlder: false,
-        }),
-        encodeFrame({ t: 'response', id: held.id, ok: true }),
-      ]),
-    )
-    await vi.waitFor(() => expect(transcript).toHaveBeenCalledWith(chatId, [], 0, 0, false))
-    expect(live).not.toHaveBeenCalled()
-
-    held.socket.write(
-      Buffer.concat([
-        encodeFrame({
-          t: 'chat-tail',
-          id: chatId,
-          subscriptionId: 'stale-subscription',
-          eventos: [],
-          secuencias: [],
-          throughSeq: 0,
-          hasOlder: false,
-        }),
-        encodeFrame({
-          t: 'chat-tail',
-          id: chatId,
-          subscriptionId: held.subscriptionId,
-          eventos: [],
-          secuencias: [],
-          throughSeq: 0,
-          hasOlder: false,
-        }),
-        encodeFrame({
-          t: 'chat-transcript',
-          id: chatId,
-          subscriptionId: 'stale-subscription',
-          eventos: [],
-          secuencias: [],
-          nextSeq: 0,
-          hasMore: false,
-        }),
-        encodeFrame({
-          t: 'chat-transcript',
-          id: chatId,
-          subscriptionId: held.subscriptionId,
-          eventos: [],
-          secuencias: [],
-          nextSeq: 0,
-          hasMore: false,
-        }),
-      ]),
-    )
-    await new Promise<void>((resolve) => setImmediate(resolve))
-    expect(errors).not.toHaveBeenCalled()
-
-    transcript.mockClear()
-    subject.chatSuscribir(chatId, 0)
-    await vi.waitFor(() => expect(transcript).toHaveBeenCalledTimes(1))
-    expect(transcript).toHaveBeenCalledWith(chatId, [{ t: 'texto-final', texto: 'mismo payload' }], 0, 1, false)
-    expect(errors).not.toHaveBeenCalled()
-  } finally {
-    subject.close()
-    await fake.close()
-  }
-})
-
 test('capabilities ausentes fallan localmente aunque el socket esté conectado', async () => {
   const token = 'e4'.repeat(32)
-  const fake = await startFakeDaemon('ecmissing-', token, ['request-response', 'sequenced-chat-replay'])
+  const fake = await startFakeDaemon('ecmissing-', token, ['request-response'])
   const subject = new DaemonClient(fake.path, token)
   try {
     await subject.connect()
-    await expect(subject.runtimeList()).rejects.toThrow(/agent-runtimes/)
-    await expect(subject.chatHistoryBefore('0123456789abcdef', 1)).rejects.toThrow(/backward-chat-pagination/)
-    await expect(subject.worktreeSourceInspect('/repo')).rejects.toThrow(/managed-worktree-review/)
-    await expect(subject.worktreeSourceInit('/repo')).rejects.toThrow(/managed-worktree-review/)
-    await expect(subject.worktreeDiff('0123456789abcdef')).rejects.toThrow(/managed-worktree-review/)
-    await expect(subject.chatInput('0123456789abcdef', 'hola')).rejects.toThrow(/authoritative-ui-commands/)
     await expect(subject.kill('0123456789abcdef')).rejects.toThrow(/authoritative-ui-commands/)
-    await expect(subject.legacyQuarantineSummary()).rejects.toThrow(/legacy-quarantine-maintenance/)
-    await expect(subject.legacyQuarantinePurge()).rejects.toThrow(/legacy-quarantine-maintenance/)
-  } finally {
-    subject.close()
-    await fake.close()
-  }
-})
-
-test('negocia inspección, consentimiento y revisión de worktree con resultados correlacionados', async () => {
-  const token = 'e6'.repeat(32)
-  const chatId = '0123456789abcdef'
-  const baseCommit = 'a'.repeat(40)
-  const revision = 'b'.repeat(64)
-  const capabilities: ProtocolCapability[] = [
-    'request-response',
-    'sequenced-chat-replay',
-    'agent-runtimes',
-    'managed-worktrees',
-    'managed-worktree-review',
-  ]
-  const seen: FakeCommand[] = []
-  const fake = await startFakeDaemon('ec-worktree-review-', token, capabilities, (socket, id, command) => {
-    seen.push(command)
-    const result =
-      command.t === 'worktree-source-inspect' || command.t === 'worktree-source-init'
-        ? {
-            type: 'worktree-source-inspection' as const,
-            repositoryRoot: '/repo',
-            baseCommit,
-            trackedChanges: true,
-            trackedRevision: revision,
-            trackedPatchPreview: 'diff preview',
-            trackedPatchTruncated: false,
-            untrackedChanges: true,
-          }
-        : command.t === 'worktree-diff'
-          ? {
-              type: 'worktree-diff' as const,
-              id: chatId,
-              branch: `estacion/${chatId}-review`,
-              baseCommit,
-              headCommit: baseCommit,
-              patch: 'diff final',
-              truncated: false,
-              generatedAt: 1,
-            }
-          : command.t === 'chat-create'
-            ? {
-                type: 'chat-created' as const,
-                chat: {
-                  ...chatInfo(1, 5),
-                  id: chatId,
-                  profile: 'managed-safe' as const,
-                  sourceCwd: '/repo',
-                  cwd: '/managed/review',
-                  worktree: {
-                    repositoryRoot: '/repo',
-                    path: '/managed/review',
-                    branch: `estacion/${chatId}-review`,
-                    baseCommit,
-                    includedTrackedChanges: true,
-                  },
-                },
-              }
-            : undefined
-    socket.write(
-      encodeFrame(result === undefined ? { t: 'response', id, ok: true } : { t: 'response', id, ok: true, result }),
-    )
-  })
-  const subject = new DaemonClient(fake.path, token)
-  try {
-    await subject.connect()
-    await expect(subject.worktreeSourceInspect('/repo')).resolves.toMatchObject({ trackedRevision: revision })
-    await expect(subject.worktreeSourceInit('/new-repo')).resolves.toMatchObject({ trackedRevision: revision })
-    await expect(subject.worktreeDiff(chatId)).resolves.toMatchObject({ id: chatId, patch: 'diff final' })
-    await expect(
-      subject.chatCreate('/repo', 'revisar', TEST_RUNTIME, 'managed-safe', { baseCommit, revision }),
-    ).resolves.toMatchObject({ id: chatId, worktree: { includedTrackedChanges: true } })
-    expect(seen.at(-1)).toMatchObject({
-      t: 'chat-create',
-      trackedChangesConsent: { baseCommit, revision },
-    })
-    expect(seen).toContainEqual({ t: 'worktree-source-init', cwd: '/new-repo' })
-  } finally {
-    subject.close()
-    await fake.close()
-  }
-})
-
-test('un daemon 3.3 conserva chat-create desde HEAD y no recibe consentimiento nuevo', async () => {
-  const token = 'e7'.repeat(32)
-  const baseCommit = 'a'.repeat(40)
-  const revision = 'b'.repeat(64)
-  const seen: FakeCommand[] = []
-  const fake = await startFakeDaemon(
-    'ec-worktree-legacy-',
-    token,
-    ['request-response', 'sequenced-chat-replay', 'agent-runtimes', 'managed-worktrees'],
-    (socket, id, command) => {
-      seen.push(command)
-      if (command.t !== 'chat-create') return
-      socket.write(
-        encodeFrame({
-          t: 'response',
-          id,
-          ok: true,
-          result: {
-            type: 'chat-created',
-            chat: {
-              ...chatInfo(2, 5),
-              profile: 'managed-safe',
-              sourceCwd: '/repo',
-              cwd: '/managed/head',
-              worktree: {
-                repositoryRoot: '/repo',
-                path: '/managed/head',
-                branch: 'estacion/0000000000000002-head',
-                baseCommit,
-                includedTrackedChanges: false,
-              },
-            },
-          },
-        }),
-      )
-    },
-    3,
-  )
-  const subject = new DaemonClient(fake.path, token)
-  try {
-    await subject.connect()
-    await expect(subject.chatCreate('/repo', 'desde HEAD', TEST_RUNTIME, 'managed-safe')).resolves.toMatchObject({
-      worktree: { includedTrackedChanges: false },
-    })
-    expect(seen.at(-1)).not.toHaveProperty('trackedChangesConsent')
-    await expect(
-      subject.chatCreate('/repo', 'con patch', TEST_RUNTIME, 'managed-safe', { baseCommit, revision }),
-    ).rejects.toThrow(/managed-worktree-review/)
-  } finally {
-    subject.close()
-    await fake.close()
-  }
-})
-
-test('rechaza una capability de worktree review anunciada bajo un minor anterior a 3.4', async () => {
-  const token = 'e8'.repeat(32)
-  const fake = await startFakeDaemon(
-    'ec-worktree-invalid-minor-',
-    token,
-    ['request-response', 'sequenced-chat-replay', 'agent-runtimes', 'managed-worktrees', 'managed-worktree-review'],
-    undefined,
-    3,
-  )
-  const subject = new DaemonClient(fake.path, token)
-  try {
-    await subject.connect()
-    await expect(subject.worktreeSourceInspect('/repo')).rejects.toMatchObject({
-      code: 'UNSUPPORTED_CAPABILITY',
-      retryable: false,
-      message: expect.stringContaining('revisión versionada'),
-    })
-  } finally {
-    subject.close()
-    await fake.close()
-  }
-})
-
-test('conserva review en 3.4 pero no envía worktree-source-init a un daemon anterior a 3.5', async () => {
-  const token = 'e9'.repeat(32)
-  const seen: FakeCommand[] = []
-  const fake = await startFakeDaemon(
-    'ec-worktree-init-minor-34-',
-    token,
-    ['request-response', 'sequenced-chat-replay', 'agent-runtimes', 'managed-worktrees', 'managed-worktree-review'],
-    (_socket, _id, command) => seen.push(command),
-    4,
-  )
-  const subject = new DaemonClient(fake.path, token)
-  try {
-    await subject.connect()
-    await expect(subject.worktreeSourceInit('/repo')).rejects.toMatchObject({
-      code: 'UNSUPPORTED_CAPABILITY',
-      retryable: false,
-      message: expect.stringContaining('inicialización explícita'),
-    })
-    expect(seen).toEqual([])
-  } finally {
-    subject.close()
-    await fake.close()
-  }
-})
-
-test('propaga WORKTREE_EMPTY_REPOSITORY sin reintentar ni perder la correlación', async () => {
-  const token = 'ea'.repeat(32)
-  const fake = await startFakeDaemon(
-    'ec-worktree-init-empty-',
-    token,
-    ['request-response', 'sequenced-chat-replay', 'agent-runtimes', 'managed-worktrees', 'managed-worktree-review'],
-    (socket, id, command) => {
-      if (command.t !== 'worktree-source-init') return
-      socket.write(
-        encodeFrame({
-          t: 'response',
-          id,
-          ok: false,
-          error: {
-            code: 'WORKTREE_EMPTY_REPOSITORY',
-            message: 'Git fue inicializado; crea el primer commit y vuelve a inspeccionar',
-            retryable: false,
-          },
-        }),
-      )
-    },
-  )
-  const subject = new DaemonClient(fake.path, token)
-  try {
-    await subject.connect()
-    await expect(subject.worktreeSourceInit('/repo')).rejects.toMatchObject({
-      code: 'WORKTREE_EMPTY_REPOSITORY',
-      retryable: false,
-      message: expect.stringContaining('primer commit'),
-    })
+    await expect(subject.routineRun('p', 'r', HUELLA)).rejects.toThrow(/routines/)
   } finally {
     subject.close()
     await fake.close()
@@ -3655,8 +1618,8 @@ const HUELLA = 'a'.repeat(64)
 test('rutinas: con 3.13 se entregan y se piden; con 3.12 ni se ofrecen ni se envía nada', async () => {
   const token = 'd4'.repeat(32)
   for (const [minor, capabilities] of [
-    [13, ['request-response', 'sequenced-chat-replay', 'routines']],
-    [12, ['request-response', 'sequenced-chat-replay', 'session-attention']],
+    [13, ['request-response', 'routines']],
+    [12, ['request-response', 'session-attention']],
   ] as const) {
     const commands: FakeCommand[] = []
     const fake = await startFakeDaemon(
@@ -3705,19 +1668,10 @@ test('rutinas: con 3.13 se entregan y se piden; con 3.12 ni se ofrecen ni se env
 
 test('un daemon 3.12 que anuncia rutinas, o las manda sin negociarlas, incumple el protocolo', async () => {
   const token = 'd4'.repeat(32)
-  const precoz = await startFakeDaemon(
-    'ec-rutinas-minor-',
-    token,
-    ['request-response', 'sequenced-chat-replay', 'routines'],
-    undefined,
-    12,
-  )
+  const precoz = await startFakeDaemon('ec-rutinas-minor-', token, ['request-response', 'routines'], undefined, 12)
   const uno = new DaemonClient(precoz.path, token)
-  const espontaneo = await startFakeDaemon(
-    'ec-rutinas-unasked-',
-    token,
-    ['request-response', 'sequenced-chat-replay'],
-    (socket) => socket.write(encodeFrame({ t: 'routines', rutinas: [], bandeja: [] })),
+  const espontaneo = await startFakeDaemon('ec-rutinas-unasked-', token, ['request-response'], (socket) =>
+    socket.write(encodeFrame({ t: 'routines', rutinas: [], bandeja: [] })),
   )
   const otro = new DaemonClient(espontaneo.path, token)
   const onError = vi.fn()
@@ -3734,5 +1688,204 @@ test('un daemon 3.12 que anuncia rutinas, o las manda sin negociarlas, incumple 
     otro.close()
     await precoz.close()
     await espontaneo.close()
+  }
+})
+
+test('intentos: con su menor se entregan y se piden; con la anterior ni se ofrecen ni se envía nada', async () => {
+  const token = 'd4'.repeat(32)
+  const id = '0123456789abcdef'
+  const commit = 'c'.repeat(40)
+  const plan = {
+    huella: HUELLA,
+    agentes: [{ id: 'claude', nombre: 'Claude', comando: 'claude -p' }],
+    commit,
+    rama: null,
+    sinGuardar: false,
+    preparar: null,
+    verificar: null,
+    vueltas: 1,
+    minutosAgente: 45,
+    libres: 3,
+  }
+  const intento = {
+    id,
+    agente: { id: 'claude', nombre: 'Claude' },
+    rama: null,
+    repo: null,
+    estado: 'terminado',
+    sesion: null,
+    vuelta: 0,
+    fin: 'no-creado',
+    ms: 0,
+    commit: null,
+    archivos: 0,
+    binarios: 0,
+    mas: 0,
+    menos: 0,
+    ignorados: 0,
+    verificado: false,
+    tocoPruebas: false,
+    tocoDependencias: false,
+    aparte: 0,
+    marca: null,
+    unido: false,
+    nota: null,
+  } as const
+  for (const minor of [MINOR_INTENTOS, MINOR_INTENTOS - 1]) {
+    const commands: FakeCommand[] = []
+    const nuevo = minor === MINOR_INTENTOS
+    let responder = true
+    const fake = await startFakeDaemon(
+      'ec-intentos-',
+      token,
+      nuevo ? ['request-response', 'attempts'] : ['request-response'],
+      (socket, peticion, command) => {
+        commands.push(command)
+        const result =
+          command.t === 'attempt-plan'
+            ? { type: 'attempt-plan' as const, plan }
+            : command.t === 'attempt-review'
+              ? { type: 'attempt-review' as const, intento }
+              : undefined
+        socket.write(
+          encodeFrame({ t: 'response', id: peticion, ok: true, ...(responder && result !== undefined && { result }) }),
+        )
+        if (command.t === 'list' && nuevo) socket.write(encodeFrame({ t: 'attempts', encargos: [] }))
+      },
+      minor,
+    )
+    const subject = new DaemonClient(fake.path, token)
+    const onAttempts = vi.fn()
+    try {
+      await subject.connect()
+      const off = subject.onAttempts(onAttempts)
+      subject.attemptSeen(id)
+      if (nuevo) {
+        await expect(subject.attemptPlan('web')).resolves.toEqual(plan)
+        await subject.attemptStart('web', HUELLA, ['claude'], 'X')
+        await expect(subject.attemptReview(id)).resolves.toEqual(intento)
+        await subject.attemptDiscard(id, null)
+        subject.list()
+        await vi.waitFor(() => expect(onAttempts).toHaveBeenCalledWith([]))
+        expect(commands.map(({ t }) => t)).toEqual([
+          'attempt-seen',
+          'attempt-plan',
+          'attempt-start',
+          'attempt-review',
+          'attempt-discard',
+          'list',
+        ])
+        responder = false
+        await expect(subject.attemptPlan('web')).rejects.toThrow(/attempt-plan/)
+        await expect(subject.attemptReview(id)).rejects.toThrow(/attempt-review/)
+      } else {
+        await expect(subject.attemptPlan('web')).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' })
+        await expect(subject.attemptDiscard(id, null)).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' })
+        expect(commands).toEqual([])
+      }
+      off()
+    } finally {
+      subject.close()
+      await fake.close()
+    }
+  }
+})
+
+test('un daemon anterior que anuncia intentos, o los manda sin negociarlos, incumple el protocolo', async () => {
+  const token = 'd4'.repeat(32)
+  const capabilities: ProtocolCapability[] = ['request-response', 'attempts']
+  const precoz = await startFakeDaemon('ec-int-minor-', token, capabilities, undefined, MINOR_INTENTOS - 1)
+  const uno = new DaemonClient(precoz.path, token)
+  const espontaneo = await startFakeDaemon('ec-int-unasked-', token, ['request-response'], (socket) =>
+    socket.write(encodeFrame({ t: 'attempts', encargos: [] })),
+  )
+  const otro = new DaemonClient(espontaneo.path, token)
+  const onError = vi.fn()
+  otro.onError(onError)
+  try {
+    await expect(uno.connect()).rejects.toThrow(/capabilities/)
+    await otro.connect()
+    otro.list()
+    await vi.waitFor(() =>
+      expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringMatching(/intentos/) })),
+    )
+  } finally {
+    uno.close()
+    otro.close()
+    await precoz.close()
+    await espontaneo.close()
+  }
+})
+
+test('las listas de chats que difunde un daemon anterior a 3.14 se ignoran sin leerlas ni cortar la conexión', async () => {
+  const token = 'd4'.repeat(32)
+  const fake = await startFakeDaemon('ec-chats-', token, ['request-response'], undefined, 13)
+  const subject = new DaemonClient(fake.path, token)
+  const errors = vi.fn()
+  const sessions = vi.fn()
+  subject.onError(errors)
+  subject.onSessions(sessions)
+  try {
+    await subject.connect()
+    const chat = { id: '0123456789abcdef', runtimeId: 'claude-agent-sdk', estado: 'working' }
+    for (const message of [
+      { t: 'chats', chats: [chat] },
+      { t: 'chats-page', listId: 'a', page: 0, totalItems: 1, hasMore: false, chats: [chat] },
+      { t: 'chat-list-error', listId: 'a', code: 'OVERLOADED', message: 'muchos', retryable: false },
+      { t: 'sessions', sessions: [] },
+    ] as const) {
+      for (const peer of fake.peers) peer.write(encodeFrame(message as never))
+    }
+    await vi.waitFor(() => expect(sessions).toHaveBeenCalledWith([]))
+    expect(errors).not.toHaveBeenCalled()
+  } finally {
+    subject.close()
+    await fake.close()
+  }
+})
+
+test('un último comando sin resultado es un error, no una terminal sin historia', async () => {
+  const token = 'd4'.repeat(32)
+  const fake = await startFakeDaemon('ec-ultimo-', token, ['request-response'], (socket, id) => {
+    socket.write(encodeFrame({ t: 'response', id, ok: true }))
+  })
+  const subject = new DaemonClient(fake.path, token)
+  try {
+    await subject.connect()
+    await expect(subject.lastCommand('0123456789abcdef')).rejects.toThrow(/last-command/)
+  } finally {
+    subject.close()
+    await fake.close()
+  }
+})
+
+test('si el daemon rechaza un detach se avisa, y el attach que lo esperaba no se envía', async () => {
+  const token = 'd4'.repeat(32)
+  const id = '0123456789abcdef'
+  const commands: FakeCommand[] = []
+  const fake = await startFakeDaemon('ec-detach-', token, ['request-response'], (socket, request, command) => {
+    commands.push(command)
+    const rechazo = { code: 'INTERNAL_ERROR' as const, message: 'no se soltó', retryable: false }
+    const primero = commands.length === 1
+    socket.write(
+      encodeFrame(
+        primero ? { t: 'response', id: request, ok: false, error: rechazo } : { t: 'response', id: request, ok: true },
+      ),
+    )
+  })
+  const subject = new DaemonClient(fake.path, token)
+  const errors = vi.fn()
+  subject.onError(errors)
+  try {
+    await subject.connect()
+    subject.detach(id)
+    subject.detach(id)
+    subject.attach(id, 80, 24)
+    await vi.waitFor(() => expect(errors).toHaveBeenCalledWith(expect.objectContaining({ message: 'no se soltó' })))
+    await subject.lastCommand(id).catch(() => null)
+    expect(commands.map(({ t }) => t)).toEqual(['detach', 'detach', 'last-command'])
+  } finally {
+    subject.close()
+    await fake.close()
   }
 })

@@ -14,8 +14,6 @@ import {
 import { createServer } from 'node:net'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { prepareManagedClaudeConfig } from '../../../packages/daemon/src/claude-home.js'
-import { prepareManagedCodexHome } from '../../../packages/daemon/src/codex-home.js'
 import { migrarConfig, prepararDatosDeUsuario } from '../src/main/migracion-fi.js'
 
 let raiz: string
@@ -89,13 +87,12 @@ describe('carpeta de datos de Electron', () => {
   function poblar(): void {
     escribir(`${VIEJA}/Local Storage/leveldb/000003.log`, 'preferencias')
     escribir(`${VIEJA}/Local Storage/leveldb/LOCK`, '')
-    escribir(`${VIEJA}/chats/chats.sqlite3`, 'base')
-    escribir(`${VIEJA}/chats/chats.sqlite3-wal`, 'wal')
-    escribir(`${VIEJA}/runtimes/claude/projects/a.jsonl`, 'sesión')
     escribir(`${VIEJA}/zdot/.zsh_history`, 'ls')
     for (const descartado of [
       'zdot/.zshrc',
-      'runtimes/tmp/x',
+      // Del chat que hubo: se queda donde está.
+      'chats/chats.sqlite3',
+      'runtimes/claude/projects/a.jsonl',
       'Cache/x',
       'Code Cache/x',
       'GPUCache/x',
@@ -122,45 +119,14 @@ describe('carpeta de datos de Electron', () => {
       'Local Storage',
       'Local Storage/leveldb',
       'Local Storage/leveldb/000003.log',
-      'chats',
-      'chats/chats.sqlite3',
-      'chats/chats.sqlite3-wal',
-      'runtimes',
-      'runtimes/claude',
-      'runtimes/claude/projects',
-      'runtimes/claude/projects/a.jsonl',
       'zdot',
       'zdot/.zsh_history',
     ])
     expect(leer('fi/Local Storage/leveldb/000003.log')).toBe('preferencias')
-    expect([modo('fi'), modo('fi/chats'), modo('fi/chats/chats.sqlite3')]).toEqual([0o700, 0o700, 0o600])
+    expect([modo('fi'), modo('fi/zdot'), modo('fi/zdot/.zsh_history')]).toEqual([0o700, 0o700, 0o600])
     expect(readdirSync(join(raiz, VIEJA), { recursive: true })).toEqual(antes)
     expect(readdirSync(raiz).sort()).toEqual(['@estacion', 'fi'])
     expect(aviso).not.toHaveBeenCalled()
-  })
-
-  it('no copia credenciales, a ningún nivel, y el daemon las rehace desde su origen', async () => {
-    poblar()
-    escribir(`${VIEJA}/runtimes/codex/sessions/s.jsonl`, 'sesión')
-    const credenciales = ['auth.json', '.credentials.json', '.auth-12-ab.tmp', '.credentials-12-ab.tmp']
-    for (const carpeta of ['codex', 'claude', 'codex/sessions/2026', 'claude/projects/x']) {
-      for (const nombre of credenciales) escribir(`${VIEJA}/runtimes/${carpeta}/${nombre}`, 'SECRETO-VIEJO')
-    }
-    await prepararDatosDeUsuario(raiz)
-    const copiado = readdirSync(join(raiz, 'fi'), { recursive: true, encoding: 'utf8' })
-    expect(copiado.filter((ruta) => credenciales.some((nombre) => ruta.endsWith(nombre)))).toEqual([])
-    // Lo viejo no se borra: eso lo decide su dueño.
-    expect(leer(`${VIEJA}/runtimes/codex/auth.json`)).toBe('SECRETO-VIEJO')
-
-    escribir('.codex/auth.json', 'actual-codex', 0o600)
-    escribir('.claude/.credentials.json', 'actual-claude', 0o600)
-    await prepareManagedCodexHome(join(raiz, 'fi/runtimes/codex'), join(raiz, '.codex'))
-    await prepareManagedClaudeConfig(join(raiz, 'fi/runtimes/claude'), join(raiz, '.claude'))
-    expect(leer('fi/runtimes/codex/auth.json')).toBe('actual-codex')
-    expect(leer('fi/runtimes/claude/.credentials.json')).toBe('actual-claude')
-    // Y el estado copiado pasa su control de privacidad: no lo descarta.
-    expect(leer('fi/runtimes/codex/sessions/s.jsonl')).toBe('sesión')
-    expect(leer('fi/runtimes/claude/projects/a.jsonl')).toBe('sesión')
   })
 
   it('ambas: no toca la nueva', async () => {
@@ -172,7 +138,7 @@ describe('carpeta de datos de Electron', () => {
 
   it('vieja ilegible: avisa, abre con la nueva y no deja una copia parcial', async () => {
     poblar()
-    chmodSync(join(raiz, VIEJA, 'chats/chats.sqlite3'), 0o000)
+    chmodSync(join(raiz, VIEJA, 'zdot/.zsh_history'), 0o000)
     expect(await prepararDatosDeUsuario(raiz)).toBe(join(raiz, 'fi'))
     expect(aviso).toHaveBeenCalledOnce()
     expect(readdirSync(raiz)).toEqual(['@estacion'])
@@ -180,9 +146,9 @@ describe('carpeta de datos de Electron', () => {
 
   it('una copia interrumpida se repite entera', async () => {
     poblar()
-    escribir(`fi.migrando-${process.pid}/chats/chats.sqlite3`, 'a medi')
+    escribir(`fi.migrando-${process.pid}/zdot/.zsh_history`, 'l')
     await prepararDatosDeUsuario(raiz)
-    expect(leer('fi/chats/chats.sqlite3')).toBe('base')
+    expect(leer('fi/zdot/.zsh_history')).toBe('ls')
     expect(readdirSync(raiz).sort()).toEqual(['@estacion', 'fi'])
   })
 
@@ -196,10 +162,10 @@ describe('carpeta de datos de Electron', () => {
 
     rmSync(join(raiz, VIEJA))
     poblar()
-    symlinkSync(ajeno, join(raiz, VIEJA, 'runtimes/enlace'))
+    symlinkSync(ajeno, join(raiz, VIEJA, 'Local Storage/enlace'))
     await prepararDatosDeUsuario(raiz)
-    expect(existsSync(join(raiz, 'fi/chats/chats.sqlite3'))).toBe(true)
-    expect(existsSync(join(raiz, 'fi/runtimes/enlace'))).toBe(false)
+    expect(existsSync(join(raiz, 'fi/zdot/.zsh_history'))).toBe(true)
+    expect(existsSync(join(raiz, 'fi/Local Storage/enlace'))).toBe(false)
   })
 
   it('con el daemon de Estación vivo sigue en la vieja y migra cuando se cierra', async () => {

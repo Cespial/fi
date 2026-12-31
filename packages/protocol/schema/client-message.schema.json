@@ -452,499 +452,186 @@
               "properties": {
                 "t": {
                   "type": "string",
+                  "const": "peek"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 16,
+                  "maxLength": 16,
+                  "pattern": "^[0-9a-f]+$"
+                }
+              },
+              "required": [
+                "t",
+                "id"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "seq": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "texto": {
+                  "type": "string",
+                  "maxLength": 8000,
+                  "pattern": "^(?:[\\n\\t]|\\P{Cc})+$"
+                },
+                "t": {
+                  "type": "string",
+                  "const": "reply"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 16,
+                  "maxLength": 16,
+                  "pattern": "^[0-9a-f]+$"
+                }
+              },
+              "required": [
+                "seq",
+                "texto",
+                "t",
+                "id"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "t": {
+                  "type": "string",
+                  "const": "attempt-plan"
+                },
+                "proyecto": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9-]{0,31}$"
+                }
+              },
+              "required": [
+                "t",
+                "proyecto"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "t": {
+                  "type": "string",
+                  "const": "attempt-start"
+                },
+                "proyecto": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9-]{0,31}$"
+                },
+                "huella": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "agentes": {
+                  "minItems": 1,
+                  "maxItems": 3,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9][a-z0-9-]{0,31}$"
+                  }
+                },
+                "encargo": {
+                  "type": "string",
+                  "maxLength": 8000,
+                  "pattern": "^(?:[\\n\\t]|\\P{Cc})+$"
+                }
+              },
+              "required": [
+                "t",
+                "proyecto",
+                "huella",
+                "agentes",
+                "encargo"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "t": {
+                  "type": "string",
+                  "const": "attempt-review"
+                },
+                "id": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{16}$"
+                }
+              },
+              "required": [
+                "t",
+                "id"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "t": {
+                  "type": "string",
+                  "const": "attempt-discard"
+                },
+                "id": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{16}$"
+                },
+                "marca": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "t",
+                "id",
+                "marca"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "t": {
+                  "type": "string",
+                  "const": "attempt-seen"
+                },
+                "encargo": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{16}$"
+                }
+              },
+              "required": [
+                "t",
+                "encargo"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "t": {
+                  "type": "string",
                   "const": "chat-list"
                 }
               },
               "required": [
                 "t"
-              ],
-              "additionalProperties": false
-            },
-            {
-              "type": "object",
-              "properties": {
-                "t": {
-                  "type": "string",
-                  "const": "legacy-quarantine-summary"
-                }
-              },
-              "required": [
-                "t"
-              ],
-              "additionalProperties": false
-            },
-            {
-              "type": "object",
-              "properties": {
-                "t": {
-                  "type": "string",
-                  "const": "legacy-quarantine-purge"
-                }
-              },
-              "required": [
-                "t"
-              ],
-              "additionalProperties": false
-            },
-            {
-              "type": "object",
-              "properties": {
-                "t": {
-                  "type": "string",
-                  "const": "runtime-list"
-                }
-              },
-              "required": [
-                "t"
-              ],
-              "additionalProperties": false
-            },
-            {
-              "type": "object",
-              "properties": {
-                "t": {
-                  "type": "string",
-                  "const": "runtime-probe"
-                },
-                "runtimeId": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 64,
-                  "pattern": "^[a-z0-9][a-z0-9-]*$"
-                },
-                "profile": {
-                  "type": "string",
-                  "enum": [
-                    "managed-safe",
-                    "native-compat"
-                  ]
-                }
-              },
-              "required": [
-                "t"
-              ],
-              "additionalProperties": false
-            },
-            {
-              "type": "object",
-              "properties": {
-                "t": {
-                  "type": "string",
-                  "const": "chat-create"
-                },
-                "cwd": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 4096
-                },
-                "prompt": {
-                  "type": "string",
-                  "maxLength": 262144
-                },
-                "runtimeId": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 64,
-                  "pattern": "^[a-z0-9][a-z0-9-]*$"
-                },
-                "profile": {
-                  "type": "string",
-                  "enum": [
-                    "managed-safe",
-                    "native-compat"
-                  ]
-                },
-                "trackedChangesConsent": {
-                  "type": "object",
-                  "properties": {
-                    "baseCommit": {
-                      "type": "string",
-                      "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
-                    },
-                    "revision": {
-                      "type": "string",
-                      "pattern": "^[0-9a-f]{64}$"
-                    }
-                  },
-                  "required": [
-                    "baseCommit",
-                    "revision"
-                  ],
-                  "additionalProperties": false
-                }
-              },
-              "required": [
-                "t",
-                "cwd",
-                "prompt",
-                "runtimeId",
-                "profile"
-              ],
-              "additionalProperties": false
-            },
-            {
-              "type": "object",
-              "properties": {
-                "t": {
-                  "type": "string",
-                  "const": "worktree-source-inspect"
-                },
-                "cwd": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 4096
-                }
-              },
-              "required": [
-                "t",
-                "cwd"
-              ],
-              "additionalProperties": false
-            },
-            {
-              "type": "object",
-              "properties": {
-                "t": {
-                  "type": "string",
-                  "const": "worktree-source-init"
-                },
-                "cwd": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 4096
-                }
-              },
-              "required": [
-                "t",
-                "cwd"
-              ],
-              "additionalProperties": false
-            },
-            {
-              "type": "object",
-              "properties": {
-                "t": {
-                  "type": "string",
-                  "const": "worktree-diff"
-                },
-                "id": {
-                  "type": "string",
-                  "minLength": 16,
-                  "maxLength": 16,
-                  "pattern": "^[0-9a-f]+$"
-                }
-              },
-              "required": [
-                "t",
-                "id"
-              ],
-              "additionalProperties": false
-            },
-            {
-              "type": "object",
-              "properties": {
-                "t": {
-                  "type": "string",
-                  "const": "chat-input"
-                },
-                "id": {
-                  "type": "string",
-                  "minLength": 16,
-                  "maxLength": 16,
-                  "pattern": "^[0-9a-f]+$"
-                },
-                "texto": {
-                  "type": "string",
-                  "maxLength": 262144
-                }
-              },
-              "required": [
-                "t",
-                "id",
-                "texto"
-              ],
-              "additionalProperties": false
-            },
-            {
-              "type": "object",
-              "properties": {
-                "t": {
-                  "type": "string",
-                  "const": "chat-abrir"
-                },
-                "id": {
-                  "type": "string",
-                  "minLength": 16,
-                  "maxLength": 16,
-                  "pattern": "^[0-9a-f]+$"
-                },
-                "afterSeq": {
-                  "type": "integer",
-                  "minimum": 0,
-                  "maximum": 9007199254740991
-                },
-                "limit": {
-                  "type": "integer",
-                  "minimum": 1,
-                  "maximum": 200
-                }
-              },
-              "required": [
-                "t",
-                "id"
-              ],
-              "additionalProperties": false
-            },
-            {
-              "type": "object",
-              "properties": {
-                "t": {
-                  "type": "string",
-                  "const": "chat-subscribe"
-                },
-                "id": {
-                  "type": "string",
-                  "minLength": 16,
-                  "maxLength": 16,
-                  "pattern": "^[0-9a-f]+$"
-                },
-                "subscriptionId": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 128,
-                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$"
-                },
-                "afterSeq": {
-                  "type": "integer",
-                  "minimum": 0,
-                  "maximum": 9007199254740991
-                },
-                "replay": {
-                  "type": "object",
-                  "properties": {
-                    "kind": {
-                      "type": "string",
-                      "const": "tail"
-                    }
-                  },
-                  "required": [
-                    "kind"
-                  ],
-                  "additionalProperties": false
-                },
-                "limit": {
-                  "type": "integer",
-                  "minimum": 1,
-                  "maximum": 200
-                }
-              },
-              "required": [
-                "t",
-                "id",
-                "subscriptionId"
-              ],
-              "additionalProperties": false
-            },
-            {
-              "type": "object",
-              "properties": {
-                "t": {
-                  "type": "string",
-                  "const": "chat-history-before"
-                },
-                "id": {
-                  "type": "string",
-                  "minLength": 16,
-                  "maxLength": 16,
-                  "pattern": "^[0-9a-f]+$"
-                },
-                "beforeSeq": {
-                  "type": "integer",
-                  "exclusiveMinimum": 0,
-                  "maximum": 9007199254740991
-                },
-                "limit": {
-                  "type": "integer",
-                  "minimum": 1,
-                  "maximum": 200
-                }
-              },
-              "required": [
-                "t",
-                "id",
-                "beforeSeq"
-              ],
-              "additionalProperties": false
-            },
-            {
-              "type": "object",
-              "properties": {
-                "t": {
-                  "type": "string",
-                  "const": "chat-unsubscribe"
-                },
-                "id": {
-                  "type": "string",
-                  "minLength": 16,
-                  "maxLength": 16,
-                  "pattern": "^[0-9a-f]+$"
-                },
-                "subscriptionId": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 128,
-                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$"
-                }
-              },
-              "required": [
-                "t",
-                "id",
-                "subscriptionId"
-              ],
-              "additionalProperties": false
-            },
-            {
-              "type": "object",
-              "properties": {
-                "t": {
-                  "type": "string",
-                  "const": "chat-aprobar"
-                },
-                "id": {
-                  "type": "string",
-                  "minLength": 16,
-                  "maxLength": 16,
-                  "pattern": "^[0-9a-f]+$"
-                },
-                "aprobacionId": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 128
-                },
-                "permitir": {
-                  "type": "boolean"
-                },
-                "razon": {
-                  "anyOf": [
-                    {
-                      "type": "string",
-                      "maxLength": 262144
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                }
-              },
-              "required": [
-                "t",
-                "id",
-                "aprobacionId",
-                "permitir",
-                "razon"
-              ],
-              "additionalProperties": false
-            },
-            {
-              "type": "object",
-              "properties": {
-                "t": {
-                  "type": "string",
-                  "const": "chat-responder"
-                },
-                "id": {
-                  "type": "string",
-                  "minLength": 16,
-                  "maxLength": 16,
-                  "pattern": "^[0-9a-f]+$"
-                },
-                "preguntaId": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 128
-                },
-                "respuesta": {
-                  "type": "string",
-                  "maxLength": 262144
-                }
-              },
-              "required": [
-                "t",
-                "id",
-                "preguntaId",
-                "respuesta"
-              ],
-              "additionalProperties": false
-            },
-            {
-              "type": "object",
-              "properties": {
-                "t": {
-                  "type": "string",
-                  "const": "chat-detener"
-                },
-                "id": {
-                  "type": "string",
-                  "minLength": 16,
-                  "maxLength": 16,
-                  "pattern": "^[0-9a-f]+$"
-                }
-              },
-              "required": [
-                "t",
-                "id"
-              ],
-              "additionalProperties": false
-            },
-            {
-              "type": "object",
-              "properties": {
-                "t": {
-                  "type": "string",
-                  "const": "chat-renombrar"
-                },
-                "id": {
-                  "type": "string",
-                  "minLength": 16,
-                  "maxLength": 16,
-                  "pattern": "^[0-9a-f]+$"
-                },
-                "name": {
-                  "anyOf": [
-                    {
-                      "type": "string",
-                      "maxLength": 4096
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                }
-              },
-              "required": [
-                "t",
-                "id",
-                "name"
-              ],
-              "additionalProperties": false
-            },
-            {
-              "type": "object",
-              "properties": {
-                "t": {
-                  "type": "string",
-                  "const": "chat-borrar"
-                },
-                "id": {
-                  "type": "string",
-                  "minLength": 16,
-                  "maxLength": 16,
-                  "pattern": "^[0-9a-f]+$"
-                }
-              },
-              "required": [
-                "t",
-                "id"
               ],
               "additionalProperties": false
             }

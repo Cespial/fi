@@ -14,7 +14,6 @@ import {
   unlink,
   type FileHandle,
 } from 'node:fs/promises'
-import { homedir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isSocketLive, readDaemonBuild, socketPath } from '@estacion/protocol'
@@ -89,9 +88,7 @@ const DAEMON_ENV_KEYS = [
 
 export function daemonEnvironment(
   userData: string,
-  codexExecutable: string,
   inherited: NodeJS.ProcessEnv = process.env,
-  legacy?: { readonly chatDir: string; readonly socketPath: string },
   build?: string,
 ): NodeJS.ProcessEnv {
   const environment: NodeJS.ProcessEnv = {}
@@ -104,15 +101,9 @@ export function daemonEnvironment(
   }
   environment.ELECTRON_RUN_AS_NODE = '1'
   environment.ESTACION_USER_DATA_DIR = userData
-  environment.ESTACION_CODEX_EXECUTABLE = codexExecutable
-  environment.ESTACION_CLAUDE_HELPER_ENTRY = claudeHelperEntry()
   // La enseña el encabezado de cada terminal nueva.
   environment.FI_VERSION = version
   if (build !== undefined) environment.ESTACION_DAEMON_BUILD = build
-  if (legacy !== undefined) {
-    environment.ESTACION_LEGACY_CHAT_DIR = legacy.chatDir
-    environment.ESTACION_LEGACY_SOCKET_PATH = legacy.socketPath
-  }
   return environment
 }
 
@@ -127,12 +118,6 @@ function daemonEntry(): string {
     : fileURLToPath(new URL('../../../../packages/daemon/dist/termd.mjs', import.meta.url))
 }
 
-function claudeHelperEntry(): string {
-  return app.isPackaged
-    ? join(process.resourcesPath, 'daemon', 'claude-helper.mjs')
-    : fileURLToPath(new URL('../../../../packages/daemon/dist/claude-helper.mjs', import.meta.url))
-}
-
 /**
  * De qué build es el daemon que se lanzaría ahora. Sale del contenido, no de la
  * ruta: el .app se reemplaza en el mismo sitio. Electron cuenta porque es el
@@ -140,25 +125,7 @@ function claudeHelperEntry(): string {
  */
 async function buildDelDaemon(): Promise<string> {
   const hash = createHash('sha256').update(process.versions.electron ?? '')
-  for (const archivo of [daemonEntry(), claudeHelperEntry()]) hash.update(await readFile(archivo))
-  return hash.digest('hex')
-}
-
-function codexExecutable(): string {
-  const developmentOverride =
-    !app.isPackaged &&
-    (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test') &&
-    process.env.ESTACION_CODEX_EXECUTABLE
-  if (developmentOverride) return resolve(developmentOverride)
-  const relative = 'node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex'
-  return app.isPackaged
-    ? join(process.resourcesPath, 'daemon', relative)
-    : fileURLToPath(
-        new URL(
-          `../../../../node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex`,
-          import.meta.url,
-        ),
-      )
+  return hash.update(await readFile(daemonEntry())).digest('hex')
 }
 
 async function prepareDaemonLog(userData: string): Promise<FileHandle> {
@@ -215,13 +182,6 @@ async function prepareDaemonLog(userData: string): Promise<FileHandle> {
 
 async function ensureDaemonOnce(): Promise<string> {
   const userData = resolve(app.getPath('userData'))
-  // No `app.getPath('home')`: en macOS ignora HOME, y una prueba con HOME aislado migraría los chats reales.
-  const canonicalHome = await realpath(homedir())
-  const legacyData = join(canonicalHome, '.termd')
-  const legacy = {
-    chatDir: join(legacyData, 'chats'),
-    socketPath: join(legacyData, 'daemon.sock'),
-  }
   await mkdir(userData, { recursive: true, mode: 0o700 })
   const userDataStat = await lstat(userData)
   if (
@@ -249,36 +209,34 @@ async function ensureDaemonOnce(): Promise<string> {
     const incompatible = join(userData, entry)
     if (await isSocketLive(incompatible)) {
       throw new Error(
-        `hay un daemon incompatible activo en ${incompatible}; cierra sus PTYs o turnos antes de actualizar fi`,
+        `hay un daemon incompatible activo en ${incompatible}; cierra sus terminales antes de actualizar fi`,
       )
     }
   }
 
   const entry = daemonEntry()
-  const claudeHelper = claudeHelperEntry()
-  const codex = codexExecutable()
-  // El daemon es infraestructura compartida por terminal, Claude y Codex. La
-  // entrada del daemon sí es obligatoria, pero Codex debe poder degradarse a
-  // `unavailable` mediante su probe: un binario opcional ausente o dañado no
-  // puede impedir que arranquen los demás runtimes. La inspección del artefacto
-  // mantiene el requisito más fuerte para una release distribuible.
-  await Promise.all([access(entry), access(claudeHelper)])
+  await access(entry)
 
-  const environment = daemonEnvironment(userData, codex, process.env, legacy, await buildDelDaemon())
+  const environment = daemonEnvironment(userData, process.env, await buildDelDaemon())
 
   let child = await lanzar(entry, userData, environment)
+  let relanzado = false
   const deadline = Date.now() + STARTUP_TIMEOUT_MS
   while (Date.now() < deadline) {
     if (await isSocketLive(path)) return path
-    if (child.error) throw new Error(`no se pudo lanzar termd desde ${entry}`, { cause: child.error })
+    if (child.error) break
     await new Promise((resolve) => setTimeout(resolve, POLL_MS))
+    if (child.salida === undefined || (await isSocketLive(path))) continue
     // Sale con 0 si otro daemon tiene el bloqueo. Sin socket, ese otro se está
-    // cerrando: hay que volver a intentarlo cuando lo suelte.
-    if (child.salida === 'código 0' && !(await isSocketLive(path))) child = await lanzar(entry, userData, environment)
+    // cerrando: hay que volver a intentarlo cuando lo suelte. Si murió al nacer, solo una vez más.
+    if (child.salida !== 'código 0') {
+      if (relanzado) break
+      relanzado = true
+    }
+    child = await lanzar(entry, userData, environment)
   }
-  throw new Error(
-    `termd no respondió en ${STARTUP_TIMEOUT_MS} ms (entrada: ${entry}${child.salida ? `; ${child.salida}` : ''})`,
-  )
+  console.warn(`termd no arrancó (entrada: ${entry}; ${child.salida ?? 'sin respuesta'})`, child.error ?? '')
+  throw new Error('No arrancó el proceso de las terminales. Lo guardado sigue ahí: reintenta.', { cause: child.error })
 }
 
 async function lanzar(

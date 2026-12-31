@@ -1,14 +1,10 @@
-import { realpathSync } from 'node:fs'
+import { readdirSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
-import {
-  expandirCarpeta,
-  modoBucle,
-  type AgenteConfig,
-  type BucleConfig,
-  type ConfigEjecutable,
-} from '@estacion/protocol/proyectos'
+import { expandirCarpeta, modoBucle, type ConfigEjecutable } from '@estacion/protocol/proyectos'
 import { leerConfigEjecutable } from '../config-ejecutable.js'
+import { Medidor } from '../intentos/medidor.js'
+import { carpetaDeRegistro, leerTrabajo, type Trabajo } from '../intentos/trabajo.js'
 import {
   banderasDePermisos,
   comandoVisible,
@@ -18,7 +14,7 @@ import {
   type FalloAnterior,
 } from './agente.js'
 import { huella, raizGit } from './huella.js'
-import { ejecutar, type ResultadoProceso } from './proceso.js'
+import { ejecutar, identificar, terminarDespegados, type Huerfano, type ResultadoProceso } from './proceso.js'
 import { Registro } from './registro.js'
 import { enviarSenal } from './senal.js'
 import { Cola, duracion, sanear } from './texto.js'
@@ -42,7 +38,8 @@ class ErrorDeUso extends Error {}
 
 interface Fin {
   codigo: number
-  motivo: 'verde' | 'vueltas' | 'sin-cambios' | 'agente' | 'cuota' | 'tiempo' | 'detenido'
+  motivo:
+    'verde' | 'sin-verificar' | 'vueltas' | 'sin-cambios' | 'preparar' | 'agente' | 'cuota' | 'tiempo' | 'detenido'
   linea: string
 }
 
@@ -63,7 +60,34 @@ function rutaReal(ruta: string): string | null {
   }
 }
 
-function elegir(argumentos: string[], { home, carpeta }: Entorno): { bucle: BucleConfig; agente: AgenteConfig } {
+interface Encargado extends Omit<Trabajo, 'carpeta' | 'medida'> {
+  /** Solo en un intento: lo que cambia se cuenta aparte, y no se cree lo que diga el Git de su copia. */
+  medida?: Trabajo['medida']
+  /** Donde quedan sus registros. */
+  registros: string
+  /** `fi-bucle` mismo, para que el daemon sepa cuándo murió; solo en un intento. */
+  proceso?: Huerfano | null
+}
+
+/** El intento que preparó el daemon. Corre una vez: volver a ejecutar su línea mezclaría dos trabajos. */
+function elegirIntento(id: string, { home, carpeta }: Entorno): Encargado {
+  let trabajo: Trabajo
+  try {
+    trabajo = leerTrabajo(home, id)
+  } catch {
+    throw new ErrorDeUso('ese intento ya no existe')
+  }
+  if (trabajo.carpeta !== rutaReal(carpeta)) throw new ErrorDeUso('debe correr en la copia de ese intento')
+  const registros = carpetaDeRegistro(home, id)
+  if (readdirSync(registros, { withFileTypes: true }).some((entrada) => entrada.isDirectory())) {
+    throw new ErrorDeUso('ese intento ya corrió; encárgalo otra vez con ⌘P')
+  }
+  return { ...trabajo, registros }
+}
+
+function elegir(argumentos: string[], entorno: Entorno): Encargado {
+  if (argumentos.length === 2 && argumentos[0] === '--intento') return elegirIntento(argumentos[1]!, entorno)
+  const { home, carpeta } = entorno
   const partes = argumentos.length === 1 ? argumentos[0]!.split('/') : []
   if (partes.length !== 2) throw new ErrorDeUso('uso: fi-bucle <proyecto>/<bucle>')
   const { agentes, proyectos, avisos } = leerConfig(home)
@@ -77,14 +101,22 @@ function elegir(argumentos: string[], { home, carpeta }: Entorno): { bucle: Bucl
     throw new ErrorDeUso(`debe correr en la carpeta del proyecto, ${proyecto.carpeta}`)
   }
   // `fusionarEjecutables` ya descartó los bucles cuyo agente no existe.
-  return { bucle, agente: agentes.find(({ id }) => id === bucle.agente)! }
+  return {
+    ...bucle,
+    nombre: argumentos[0]!,
+    agente: agentes.find(({ id }) => id === bucle.agente)!,
+    preparar: null,
+    registros: join(home, '.fi', 'bucles', ...partes),
+  }
 }
 
 /** Corre un bucle completo y devuelve el código de salida. */
 export async function correrBucle(argumentos: string[], entorno: Entorno): Promise<number> {
   let codigo: number
   try {
-    codigo = await new Corrida(argumentos, entorno).correr()
+    const encargado = elegir(argumentos, entorno)
+    if (argumentos[0] === '--intento') encargado.proceso = await identificar(process.pid)
+    codigo = await new Corrida(encargado, entorno).correr()
   } catch (error) {
     // Un fallo inesperado también debe avisar: nadie mira esta terminal.
     entorno.escribir(`fi-bucle: ${sanear((error as Error).message)}\n`)
@@ -98,30 +130,30 @@ export async function correrBucle(argumentos: string[], entorno: Entorno): Promi
 class Corrida {
   readonly #entorno: Entorno
   readonly #variables: NodeJS.ProcessEnv
-  readonly #bucle: BucleConfig
-  readonly #agente: AgenteConfig
+  readonly #bucle: Encargado
   readonly #modo: string[]
   readonly #registro: Registro
-  readonly #nombre: string
+  /** `null`: no es un intento, o su copia no se puede medir. */
+  #medidor: Medidor | null
+  /** Cómo quedó su copia en la última foto. */
+  #arbol: string | null = null
   readonly #inicio = performance.now()
+  readonly #desde = Date.now()
   /** Vueltas seguidas en que Git no vio ningún cambio. */
   #sinCambios = 0
   #lineaAbierta = false
   #conEstilo = false
 
-  constructor(argumentos: string[], entorno: Entorno) {
+  constructor(bucle: Encargado, entorno: Entorno) {
     this.#entorno = entorno
-    const { bucle, agente } = elegir(argumentos, entorno)
-    this.#nombre = argumentos[0]!
     this.#bucle = bucle
-    this.#agente = agente
-    this.#modo = modoBucle(agente)!
+    this.#modo = modoBucle(bucle.agente)!
+    this.#medidor = bucle.medida === undefined ? null : new Medidor(bucle.medida)
     // El lanzador corre Electron como Node; heredarlo rompería cualquier app Electron del proyecto.
     this.#variables = { ...entorno.variables }
     delete this.#variables.ELECTRON_RUN_AS_NODE
-    const base = join(entorno.home, '.fi', 'bucles', ...this.#nombre.split('/'))
     try {
-      this.#registro = new Registro(base, new Date(), bucle.encargo, (motivo) =>
+      this.#registro = new Registro(bucle.registros, new Date(), bucle.encargo, (motivo) =>
         this.#decir(`Aviso: el registro queda incompleto (${motivo}).`),
       )
     } catch (error) {
@@ -130,21 +162,25 @@ class Corrida {
   }
 
   async correr(): Promise<number> {
-    const { verificar, vueltas } = this.#bucle
-    const comando = comandoVisible(this.#agente, this.#modo)
-    this.#decir(`φ bucle ${this.#nombre} · máx. ${vueltas} ${vueltas === 1 ? 'vuelta' : 'vueltas'}`)
-    const banderas = banderasDePermisos([...this.#agente.argumentos, ...this.#modo])
+    const { nombre, agente, verificar, vueltas, proceso } = this.#bucle
+    const comando = comandoVisible(agente, this.#modo)
+    this.#decir(
+      `φ ${proceso === undefined ? 'bucle ' : ''}${nombre} · máx. ${vueltas} ${vueltas === 1 ? 'vuelta' : 'vueltas'}`,
+    )
+    const banderas = banderasDePermisos([...agente.argumentos, ...this.#modo])
     if (banderas.length > 0) {
       const lista = banderas.map((bandera) => `\`${bandera}\``).join(', ')
       this.#decir(`Aviso: tu configuración del agente incluye ${lista}; la pusiste tú, no fi.`)
     }
     const { carpeta, detener } = this.#entorno
-    const raiz = await raizGit(carpeta, detener)
-    if (raiz === null && !detener.aborted) this.#decir('Sin Git: no se detectará si el agente no cambia nada.')
-    this.#registro.evento('inicio', { bucle: this.#nombre, agente: comando, verificar, vueltas })
+    const esIntento = this.#bucle.medida !== undefined
+    const raiz = esIntento ? null : await raizGit(carpeta, detener)
+    if (raiz === null && !esIntento && !detener.aborted)
+      this.#decir('Sin Git: no se detectará si el agente no cambia nada.')
+    this.#registro.evento('inicio', { bucle: nombre, agente: comando, verificar, vueltas, proceso })
 
     let vuelta = 0
-    let fin: Fin | null = null
+    let fin = await this.#preparar()
     let fallo: FalloAnterior | null = null
     while (fin === null) {
       vuelta++
@@ -157,29 +193,57 @@ class Corrida {
         fin = { codigo: 1, motivo: 'vueltas', linea }
       }
     }
+    // Antes de la señal: quien la reciba lo lee aquí.
     this.#registro.evento('fin', { motivo: fin.motivo, vueltas: vuelta, ms: this.#transcurrido() })
     this.#decir(fin.linea)
     this.#decir(`registro: ${this.#registro.carpeta.replace(this.#entorno.home, '~')}`)
     return fin.codigo
   }
 
+  /** `null`: listo, o no había nada que preparar. */
+  async #preparar(): Promise<Fin | null> {
+    const { preparar, minutosVerificar } = this.#bucle
+    if (preparar === null) {
+      this.#arbol = await this.#medir((medidor) => medidor.empezar())
+      return null
+    }
+    await enviarSenal(this.#entorno.variables, 'bucle-vuelta')
+    this.#decir(`preparar · ${preparar}`)
+    const { fin, codigo, ms } = await this.#ejecutar(
+      ['/bin/sh', '-c', preparar],
+      'preparar.log',
+      minutosVerificar,
+      (trozo) => this.#mostrar(trozo),
+    )
+    this.#arbol = await this.#medir((medidor) => medidor.empezar())
+    this.#registro.evento('preparar-fin', { codigo, ms })
+    if (fin === 'detenido') return this.#detenido(0)
+    if (fin === 'tiempo') return tiempoAgotado('de preparar', minutosVerificar)
+    if (codigo === 0) return null
+    return { codigo: 3, motivo: 'preparar', linea: `✗ no se pudo preparar (código ${codigo})` }
+  }
+
   async #vuelta(vuelta: number, raiz: string | null, anterior: FalloAnterior | null): Promise<Fin | FalloAnterior> {
-    const { minutosAgente, minutosVerificar } = this.#bucle
+    const { verificar, minutosAgente, minutosVerificar } = this.#bucle
     this.#registro.evento('vuelta', { vuelta })
     const rotulo = `vuelta ${vuelta}/${this.#bucle.vueltas}`
     const desde = performance.now()
     this.#decir(`${rotulo} · agente`)
     const { detener } = this.#entorno
-    const antes = raiz === null ? null : await huella(raiz, detener)
+    const antes = raiz === null ? this.#arbol : await huella(raiz, detener)
     const agente = await this.#correrAgente(vuelta, anterior)
     if (agente.fin === 'detenido') return this.#detenido(vuelta)
     if (agente.fin === 'tiempo') return tiempoAgotado('del agente', minutosAgente)
     if (agente.fallo !== null) return agente.fallo
-    const despues = antes === null ? null : await huella(raiz!, detener)
+    const despues = raiz === null ? agente.arbol : await huella(raiz, detener)
+    if (verificar === null) {
+      const linea = `${rotulo} · ${duracion(performance.now() - desde)} · sin verificación`
+      return { codigo: 0, motivo: 'sin-verificar', linea }
+    }
 
     const cola = new Cola()
     const verificacion = await this.#ejecutar(
-      ['/bin/sh', '-c', this.#bucle.verificar],
+      ['/bin/sh', '-c', verificar],
       `vuelta-${vuelta}-verificar.log`,
       minutosVerificar,
       (trozo) => {
@@ -188,6 +252,13 @@ class Corrida {
       },
     )
     const { codigo, ms } = verificacion
+    const conLoSuyo = await this.#medir((medidor) =>
+      codigo === 0 ? medidor.darPorVerificado() : medidor.foto(false).then(() => true),
+    )
+    this.#arbol = (await this.#medidor?.ultima()) ?? null
+    if (conLoSuyo === false) {
+      this.#decir('Aviso: la verificación pasó con una copia distinta de lo que dejó el agente.')
+    }
     this.#registro.evento('verificar-fin', { codigo, ms })
     if (verificacion.fin === 'detenido') return this.#detenido(vuelta)
     if (verificacion.fin === 'tiempo') return tiempoAgotado('de la verificación', minutosVerificar)
@@ -207,7 +278,7 @@ class Corrida {
   async #correrAgente(
     vuelta: number,
     anterior: FalloAnterior | null,
-  ): Promise<{ fin: ResultadoProceso['fin']; fallo: Fin | null }> {
+  ): Promise<{ fin: ResultadoProceso['fin']; fallo: Fin | null; arbol: string | null }> {
     const cola = new Cola()
     const errores = new Cola()
     const mostrar = (datos: Buffer) => {
@@ -215,12 +286,13 @@ class Corrida {
       this.#mostrar(datos)
     }
     // Con `bucle` propio el usuario elige el formato: solo se lee como stream-json si lo pide.
-    const estructurado = this.#agente.integracion === 'claude' && this.#modo.join(' ').includes('stream-json')
+    const { agente } = this.#bucle
+    const estructurado = agente.integracion === 'claude' && this.#modo.join(' ').includes('stream-json')
     const lector = new LectorClaude(this.#entorno.carpeta, (texto) => mostrar(Buffer.from(texto)))
     const utf8 = new StringDecoder('utf8')
     const { fin, codigo, ms } = await this.#ejecutar(
       // Aquí no hay shell que expanda `~/`.
-      [this.#agente.comando, ...this.#agente.argumentos, ...this.#modo].map((parte) =>
+      [agente.comando, ...agente.argumentos, ...this.#modo].map((parte) =>
         parte.replace(/^~(?=\/)/, () => this.#entorno.home),
       ),
       `vuelta-${vuelta}-agente.log`,
@@ -234,6 +306,8 @@ class Corrida {
     )
     lector.terminar()
     const { denegados } = lector
+    // También lo que dejó a medias es suyo.
+    const arbol = await this.#medir((medidor) => medidor.foto(true))
     this.#registro.evento('agente-fin', { codigo, denegados, ms })
     if (denegados.length > 0) {
       const pedidos = denegados.slice(0, 10).join(', ') + (denegados.length > 10 ? '…' : '')
@@ -241,16 +315,30 @@ class Corrida {
         `El agente pidió permisos que tu configuración de Claude no concede sin interacción: ${pedidos}. Concédelos en tus ajustes de Claude o haz el encargo a mano.`,
       )
     }
-    if (fin !== 'salio' || (codigo === 0 && !lector.esError)) return { fin, fallo: null }
+    if (fin !== 'salio' || (codigo === 0 && !lector.esError)) return { fin, fallo: null, arbol }
 
     const ultimas = cola.ultimas(20, 16 * 1024)
     if (ultimas !== '') this.#decir(`Últimas líneas del agente:\n${ultimas.replace(/^/gm, '  ')}`)
     if (estructurado ? lector.cuota : pareceCuota(errores.ultimas(20, 16 * 1024))) {
       const linea = '✗ el agente se detuvo; parece límite de cuota'
-      return { fin, fallo: { codigo: 3, motivo: 'cuota', linea } }
+      return { fin, fallo: { codigo: 3, motivo: 'cuota', linea }, arbol }
     }
     const razon = codigo === 0 ? 'informó un error' : `código ${codigo}`
-    return { fin, fallo: { codigo: 3, motivo: 'agente', linea: `✗ el agente falló (${razon})` } }
+    return { fin, fallo: { codigo: 3, motivo: 'agente', linea: `✗ el agente falló (${razon})` }, arbol }
+  }
+
+  /** Mide la copia de un intento sin que nadie siga escribiendo en ella; `null` si no lo es o no se puede. */
+  async #medir<T>(hacer: (medidor: Medidor) => Promise<T>): Promise<T | null> {
+    if (this.#medidor === null) return null
+    try {
+      await terminarDespegados(this.#bucle.medida!.copia, { desde: this.#desde, hasta: Infinity })
+      return await hacer(this.#medidor)
+    } catch (error) {
+      // El trabajo sigue; al acabar, fi lo intentará otra vez y dirá por qué no pudo.
+      this.#medidor = null
+      this.#decir(`Aviso: no se puede medir la copia (${(error as Error).message}).`)
+      return null
+    }
   }
 
   async #ejecutar(
@@ -283,7 +371,11 @@ class Corrida {
   #detenido(vuelta: number): Fin {
     // La terminal ya escribió «^C» en esta línea.
     this.#lineaAbierta = true
-    return { codigo: 130, motivo: 'detenido', linea: `■ detenido por ti en la vuelta ${vuelta}` }
+    return {
+      codigo: 130,
+      motivo: 'detenido',
+      linea: `■ detenido por ti ${vuelta === 0 ? 'al preparar' : `en la vuelta ${vuelta}`}`,
+    }
   }
 
   #transcurrido(): number {

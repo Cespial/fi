@@ -9,7 +9,6 @@ const electron = vi.hoisted(() => {
   const ipcListeners = new Map<string, Set<Listener>>()
   const ipcHandlers = new Map<string, Listener>()
   const windows: FakeBrowserWindow[] = []
-  const notifications: FakeNotification[] = []
   const builtMenus: Array<{ template: unknown[]; popup: ReturnType<typeof vi.fn> }> = []
   const protocolHandlers = new Map<string, (request: Request) => Promise<Response>>()
   let nextRendererId = 1
@@ -59,9 +58,6 @@ const electron = vi.hoisted(() => {
   class FakeBrowserWindow {
     static getAllWindows = vi.fn(() => windows)
     static getFocusedWindow = vi.fn(() => windows[0] ?? null)
-    static fromWebContents = vi.fn(
-      (contents: FakeWebContents) => windows.find((window) => window.webContents === contents) ?? null,
-    )
 
     readonly webContents = new FakeWebContents()
     readonly listeners = new Map<string, Set<Listener>>()
@@ -91,17 +87,6 @@ const electron = vi.hoisted(() => {
     }
   }
 
-  class FakeNotification {
-    static isSupported = vi.fn(() => true)
-    readonly options: unknown
-    show = vi.fn()
-
-    constructor(options: unknown) {
-      this.options = options
-      notifications.push(this)
-    }
-  }
-
   const app = {
     isPackaged: false,
     requestSingleInstanceLock: vi.fn(() => true),
@@ -112,6 +97,7 @@ const electron = vi.hoisted(() => {
     dock: { setIcon: vi.fn() },
     setPath: vi.fn(),
     setName: vi.fn(),
+    focus: vi.fn(),
     on: vi.fn((name: string, listener: Listener) => addListener(appListeners, name, listener)),
   }
   const ipcMain = {
@@ -121,8 +107,8 @@ const electron = vi.hoisted(() => {
   }
   const clipboard = { readText: vi.fn(() => 'portapapeles'), writeText: vi.fn() }
   const dialog = {
-    showOpenDialog: vi.fn(async () => ({ canceled: false, filePaths: ['/tmp/proyecto'] })),
     showErrorBox: vi.fn(),
+    showMessageBox: vi.fn(async (..._opciones: unknown[]) => ({ response: 1 })),
   }
   const Menu = {
     buildFromTemplate: vi.fn((template: unknown[]) => {
@@ -159,8 +145,6 @@ const electron = vi.hoisted(() => {
     protocol,
     protocolHandlers,
     shell,
-    Notification: FakeNotification,
-    notifications,
     BrowserWindow: FakeBrowserWindow,
     FakeWebContents,
     windows,
@@ -248,6 +232,8 @@ const migracion = vi.hoisted(() => ({
   migrarConfig: vi.fn(async () => undefined),
 }))
 
+const otraFiAbierta = vi.hoisted(() => vi.fn<() => Promise<string | null>>(async () => null))
+
 const dictado = vi.hoisted(() => ({
   dictadoDisponible: vi.fn(() => true),
   conectarDictado: vi.fn((_esSuya: unknown, _config: unknown, _enviar: (evento: unknown) => void) => vi.fn()),
@@ -262,7 +248,6 @@ vi.mock('electron', () => ({
   Menu: electron.Menu,
   nativeTheme: electron.nativeTheme,
   net: electron.net,
-  Notification: electron.Notification,
   powerMonitor: electron.powerMonitor,
   protocol: electron.protocol,
   shell: electron.shell,
@@ -283,7 +268,9 @@ vi.mock('../src/main/config.js', () => ({
   vigilarConfig: dependencies.vigilarConfig,
 }))
 vi.mock('../src/main/migracion-fi.js', () => migracion)
+vi.mock('../src/main/otra-fi.js', async (original) => ({ ...(await original<object>()), otraFiAbierta }))
 vi.mock('../src/main/conectar-dictado.js', () => dictado)
+vi.mock('../src/main/conectar-conversaciones.js', () => ({ conectarConversaciones: () => vi.fn() }))
 vi.mock('../src/main/supervisor.js', () => ({ crearSupervisor: dependencies.crearSupervisor }))
 
 function emit(target: Map<string, Set<Listener>>, name: string, ...args: unknown[]): void {
@@ -318,7 +305,6 @@ describe('entrypoint Electron endurecido', () => {
     electron.ipcListeners.clear()
     electron.ipcHandlers.clear()
     electron.windows.length = 0
-    electron.notifications.length = 0
     electron.builtMenus.length = 0
     electron.protocolHandlers.clear()
     electron.resetIds()
@@ -326,8 +312,6 @@ describe('entrypoint Electron endurecido', () => {
     electron.app.requestSingleInstanceLock.mockReturnValue(true)
     electron.app.whenReady.mockResolvedValue(undefined)
     electron.clipboard.readText.mockReturnValue('portapapeles')
-    electron.dialog.showOpenDialog.mockResolvedValue({ canceled: false, filePaths: ['/tmp/proyecto'] })
-    electron.Notification.isSupported.mockReturnValue(true)
     electron.shell.openExternal.mockResolvedValue(undefined)
     dependencies.clients.length = 0
     dependencies.connect.mockResolvedValue(undefined)
@@ -414,12 +398,6 @@ describe('entrypoint Electron endurecido', () => {
     })
     expect(() => invoke('estacion:portapapeles-leer', { sender: destroyed, senderFrame: {} })).toThrow(/no autorizado/)
 
-    await expect(invoke('estacion:elegir-directorio', trustedEvent)).resolves.toBe('/tmp/proyecto')
-    electron.dialog.showOpenDialog.mockResolvedValueOnce({ canceled: true, filePaths: [] })
-    await expect(invoke('estacion:elegir-directorio', trustedEvent)).resolves.toBeNull()
-    electron.BrowserWindow.fromWebContents.mockReturnValueOnce(null)
-    await expect(invoke('estacion:elegir-directorio', trustedEvent)).rejects.toThrow(/ya no existe/)
-
     expect(invoke('estacion:dictado-disponible', trustedEvent)).toBe(true)
     expect(() => invoke('estacion:dictado-disponible', { sender: destroyed, senderFrame: {} })).toThrow(/no autorizado/)
     // El renderer sigue sin permisos: el micrófono es del proceso principal.
@@ -442,7 +420,7 @@ describe('entrypoint Electron endurecido', () => {
     expect(dependencies.terminarActualizacion).not.toHaveBeenCalled()
   })
 
-  it('redacta notificaciones, filtra URL y desmonta recursos aunque cierre la ventana', async () => {
+  it('filtra URL y desmonta recursos aunque cierre la ventana', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
     const window = await boot({ packaged: true, rendererUrl: 'https://attacker.example/app' })
     expect(JSON.stringify(electron.builtMenus[0]?.template)).not.toContain('toggleDevTools')
@@ -450,17 +428,6 @@ describe('entrypoint Electron endurecido', () => {
     const event = { sender: contents, senderFrame: contents.mainFrame }
     expect(window.loadFile).not.toHaveBeenCalled()
     expect(window.loadURL).toHaveBeenCalledWith('estacion://app/')
-
-    emit(electron.ipcListeners, 'estacion:notificar', event, 'Caso secreto', 'token=abc', true)
-    expect(electron.notifications).toHaveLength(0)
-    window.focused = false
-    emit(electron.ipcListeners, 'estacion:notificar', event, 'Caso secreto', 'token=abc', false)
-    expect(electron.notifications).toHaveLength(1)
-    expect(electron.notifications[0]?.options).toEqual({
-      title: 'fi',
-      body: 'Un agente necesita tu atención.',
-    })
-    expect(electron.notifications[0]?.show).toHaveBeenCalledOnce()
 
     emit(electron.ipcListeners, 'estacion:abrir-url', event, 'javascript:alert(1)')
     emit(electron.ipcListeners, 'estacion:abrir-url', event, ' HTTPS://EXAMPLE.COM/a ')
@@ -482,10 +449,10 @@ describe('entrypoint Electron endurecido', () => {
     expect(() => contextualItems[1]?.click?.()).not.toThrow()
     window.destroyed = false
 
-    emit(electron.ipcListeners, 'estacion:menu-fila', event, 'chat', 'a1b2c3d4e5f60718')
+    emit(electron.ipcListeners, 'estacion:menu-fila', event, 'a1b2c3d4e5f60718')
     const rowMenu = electron.builtMenus.at(-1)?.template as Array<{ click?: () => void }>
     rowMenu[0]?.click?.()
-    expect(contents.send).toHaveBeenCalledWith('estacion:menu', 'chat-renombrar:a1b2c3d4e5f60718')
+    expect(contents.send).toHaveBeenCalledWith('estacion:menu', 'terminal-renombrar:a1b2c3d4e5f60718')
 
     emit(electron.ipcListeners, 'estacion:config-pedir', event)
     await vi.waitFor(() =>
@@ -529,7 +496,6 @@ describe('entrypoint Electron endurecido', () => {
     expect(dependencies.supervisor.dispose).toHaveBeenCalledOnce()
     expect(client.close).toHaveBeenCalledOnce()
     for (const channel of [
-      'estacion:notificar',
       'estacion:abrir-url',
       'estacion:menu-contextual',
       'estacion:menu-fila',
@@ -562,7 +528,7 @@ describe('entrypoint Electron endurecido', () => {
     expect(electron.app.setPath).not.toHaveBeenCalled()
   })
 
-  it('el menú y el tema siguen a la configuración, también en vivo', async () => {
+  it('el menú se instala una vez y el tema sigue a la configuración, también en vivo', async () => {
     type Item = { label?: string; accelerator?: string; click?: () => void; submenu?: Item[] }
     const window = await boot({ packaged: true })
     const items = () =>
@@ -571,7 +537,6 @@ describe('entrypoint Electron endurecido', () => {
     expect(
       ['Nueva terminal', 'Abrir agente…', 'Limpiar pantalla', 'Terminar proceso', 'Paleta de comandos…'].map(atajo),
     ).toEqual(['CmdOrCtrl+T', 'CmdOrCtrl+J', 'CmdOrCtrl+L', 'CmdOrCtrl+W', 'CmdOrCtrl+K'])
-    expect(items().map(({ label }) => label)).not.toContain('Nuevo chat')
     const atajos = items().flatMap(({ accelerator }) => accelerator ?? [])
     expect(new Set(atajos).size).toBe(atajos.length)
     items()
@@ -584,9 +549,8 @@ describe('entrypoint Electron endurecido', () => {
     expect(electron.nativeTheme.themeSource).toBe('light')
     expect(electron.builtMenus).toHaveLength(construidos)
 
-    dependencies.configListener()?.({ ...CONFIG_POR_DEFECTO, chatPropio: true })
+    dependencies.configListener()?.(CONFIG_POR_DEFECTO)
     expect(electron.nativeTheme.themeSource).toBe('dark')
-    expect(atajo('Nuevo chat')).toBe('Shift+CmdOrCtrl+T')
   })
 
   it('los atajos de paneles y atención mandan su acción', async () => {
@@ -606,7 +570,7 @@ describe('entrypoint Electron endurecido', () => {
       ['Alt+CmdOrCtrl+W', 'cerrar-panel'],
       ['Alt+CmdOrCtrl+Left', 'foco-izquierda'],
       ['Control+Command+Down', 'panel-crecer-abajo'],
-      ['CmdOrCtrl+U', 'siguiente-atencion'],
+      ['CmdOrCtrl+U', 'mesa'],
       ['Control+Tab', 'terminal-anterior'],
       ['Shift+CmdOrCtrl+Return', 'ampliar-panel'],
       ['CmdOrCtrl+Up', 'comando-anterior'],
@@ -700,15 +664,49 @@ describe('entrypoint Electron endurecido', () => {
     await vi.waitFor(() => expect(electron.app.quit).toHaveBeenCalledOnce())
     expect(electron.windows).toHaveLength(0)
     expect(dependencies.prepararDaemon).not.toHaveBeenCalled()
+    expect(electron.dialog.showErrorBox).not.toHaveBeenCalled()
+  })
+
+  it('si la que está abierta es otra copia, dice cuál y qué hacer antes de salir', async () => {
+    electron.app.requestSingleInstanceLock.mockReturnValueOnce(false)
+    otraFiAbierta.mockResolvedValueOnce('/x/anterior/fi-1034.app')
+    electron.app.whenReady.mockReturnValue(new Promise(() => undefined))
+    await import('../src/main/index.js')
+    await vi.waitFor(() => expect(electron.app.quit).toHaveBeenCalledOnce())
+    expect(electron.dialog.showErrorBox).toHaveBeenCalledExactlyOnceWith(
+      'Ya hay otra fi abierta',
+      expect.stringMatching(/«fi-1034» \(\/x\/anterior\/fi-1034\.app\)\. Ciérrala con ⌘Q.*vuelve a abrir esta\./),
+    )
+    expect(electron.windows).toHaveLength(0)
+  })
+
+  it('un daemon lento no cierra fi: lo dice y reintenta con el mismo cliente', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    dependencies.connect.mockRejectedValueOnce(Object.assign(new Error('initialize'), { code: 'REQUEST_TIMEOUT' }))
+    electron.dialog.showMessageBox.mockResolvedValueOnce({ response: 0 })
+    const window = await boot()
+    expect(electron.dialog.showMessageBox).toHaveBeenCalledExactlyOnceWith(
+      window,
+      expect.objectContaining({
+        message: 'fi tarda en responder',
+        detail: 'Tus terminales siguen abiertas. Espera un momento y reintenta.',
+        buttons: ['Reintentar', 'Salir'],
+      }),
+    )
+    expect(dependencies.connect).toHaveBeenCalledTimes(2)
+    expect(dependencies.clients).toHaveLength(1)
+    expect(electron.app.quit).not.toHaveBeenCalled()
   })
 
   it('muestra un error no sensible y termina si falla el arranque', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
     dependencies.prepararDaemon.mockRejectedValueOnce(new Error('daemon inválido'))
     await import('../src/main/index.js')
-    await vi.waitFor(() => expect(electron.dialog.showErrorBox).toHaveBeenCalledOnce())
-    expect(electron.dialog.showErrorBox).toHaveBeenCalledWith('fi no pudo arrancar', 'daemon inválido')
-    expect(electron.app.quit).toHaveBeenCalledOnce()
+    await vi.waitFor(() => expect(electron.app.quit).toHaveBeenCalledOnce())
+    expect(electron.dialog.showMessageBox).toHaveBeenCalledExactlyOnceWith(
+      electron.windows[0],
+      expect.objectContaining({ message: 'fi no pudo arrancar', detail: 'daemon inválido' }),
+    )
     expect(error).toHaveBeenCalled()
   })
 })

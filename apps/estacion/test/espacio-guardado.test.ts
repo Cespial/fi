@@ -106,11 +106,11 @@ describe('loQueCorria', () => {
 
   it('sin carpeta de cuenta reanuda con el agente que lanzó fi, o con claude', () => {
     const estado = { atencion: conversacion(null) }
-    expect(prefill({ ...estado, lanzamiento: lanzado() })).toBe(`cca auto --resume ${REF}`)
+    expect(prefill({ ...estado, lanzamiento: lanzado() })).toBe(`claude --resume ${REF}`)
     expect(prefill(estado)).toBe(`claude --resume ${REF}`)
     // Uno remoto lo sigue siendo, también con la carpeta de otra cuenta.
     const lanzamiento = lanzado({ remoto: true })
-    expect(prefill({ ...estado, lanzamiento })).toBe(`cca auto --remote-control --resume ${REF}`)
+    expect(prefill({ ...estado, lanzamiento })).toBe(`claude --remote-control --resume ${REF}`)
     expect(prefill({ atencion: conversacion('/c'), lanzamiento })).toBe(
       `CLAUDE_CONFIG_DIR=/c claude --remote-control --resume ${REF}`,
     )

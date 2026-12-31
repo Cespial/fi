@@ -49,7 +49,7 @@ beforeEach(() => {
   electron.avisos.length = 0
 })
 
-it('dice de qué rutina es y nunca lo que escribió el modelo; el clic abre la bandeja', () => {
+it('dice de qué rutina es y nunca lo que escribió el modelo; el clic abre la mesa', () => {
   const { llega, window, abrir } = montar()
   llega(entradaBandeja({ cuando: LUEGO, frase: 'dato privado', nombre: 'Run\u202ener' }))
   expect(electron.avisos.map(({ opciones }) => opciones)).toEqual([

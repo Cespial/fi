@@ -1,6 +1,10 @@
 # ADR-0001: host de runtimes oficiales
 
-Estado: aceptado.
+Estado: retirada.
+
+> **Retirada el 30-dic-2026.** fi ya no tiene chat propio: los agentes corren con su CLI en una terminal, con sus
+> permisos. `AgentHost`, los adapters de Claude y Codex y sus binarios empaquetados salieron del
+> producto. Se conserva como registro.
 
 Estado de implementación: transitorio, con corte productivo Codex-first.
 `AgentHost` registra, sondea y despacha adapters oficiales con capabilities

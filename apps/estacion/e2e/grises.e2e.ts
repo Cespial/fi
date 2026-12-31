@@ -57,7 +57,7 @@ async function medir(page: Page): Promise<Record<Muestra, Medida>> {
 
 for (const tema of ['oscuro', 'claro']) {
   test(`terminal en grises, tema ${tema}: todo se lee y un diff se distingue`, async () => {
-    const { electronApp, page, close } = await launchEstacion({ provider: 'fake', config: { tema, fontSize: 28 } })
+    const { electronApp, page, close } = await launchEstacion({ config: { tema, fontSize: 28 } })
     try {
       await electronApp.evaluate(({ app }) => app.setAccessibilitySupportEnabled(true))
       const pantalla = page.locator(`${PANEL} .xterm-accessibility-tree`)

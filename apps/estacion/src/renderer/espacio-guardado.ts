@@ -1,6 +1,5 @@
 import type { SessionAttention, SessionInfo } from '@estacion/protocol'
-import { esRemoto } from '@estacion/protocol/proyectos'
-import { citar, comandoDeAgente, lanzamientoDeComando, type Lanzamiento } from './agentes.js'
+import { comandoDeAgente, lanzamientoDeComando, lineaParaReanudar, type Lanzamiento } from './agentes.js'
 import type { Disposicion } from './paneles.js'
 import { comandoTerminado, refDeBucle } from './proyectos.js'
 
@@ -98,11 +97,8 @@ export function loQueCorria({
 
     const conversacion = atencion?.agentSession ?? null
     if (conversacion !== null) {
-      const { ref, configDir } = conversacion
-      // La conversación vive en la carpeta de su cuenta: pasar por la envoltura del agente podría elegir otra.
-      const remoto = agente !== undefined && esRemoto(agente) ? ' --remote-control' : ''
-      if (configDir !== null) return `CLAUDE_CONFIG_DIR=${citar(configDir)} claude${remoto} --resume ${ref}`
-      return `${agente?.integracion === 'claude' ? base : 'claude'} --resume ${ref}`
+      const deClaude = agente?.integracion === 'claude' ? agente : undefined
+      return lineaParaReanudar('claude', deClaude, conversacion.ref, conversacion.configDir)
     }
     if (agente?.integracion === 'claude') return `${base} --continue`
     if (agente?.integracion === 'codex') return `${base} resume --last`

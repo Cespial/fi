@@ -3,6 +3,7 @@ import { DaemonRequestError, type DaemonClient } from '@estacion/client'
 import type { SessionAttention } from '@estacion/protocol'
 import type { BrowserWindow } from 'electron'
 import { MAX_TEXTO_TERMINAL } from '../src/shared/ipc-seguro.js'
+import { encargoVista, intentoVista, planDeIntentos } from './helpers/intentos.js'
 
 type Listener = (event: unknown, ...args: unknown[]) => unknown
 
@@ -44,7 +45,7 @@ const electronMock = vi.hoisted(() => {
 
 vi.mock('electron', () => ({ app: electronMock.app, ipcMain: electronMock.ipcMain }))
 
-import { connectBridge, PtyRendererFlow } from '../src/main/bridge.js'
+import { connectBridge, MAX_RENDERER_PTY_QUEUE_BYTES, PtyRendererFlow } from '../src/main/bridge.js'
 
 const ID = 'a1b2c3d4e5f60718'
 
@@ -61,16 +62,21 @@ function crearEntorno() {
     routineSet: vi.fn(async (_p: string, _r: string, _huella: string | null) => undefined),
     routineRun: vi.fn(async (_p: string, _r: string, _huella: string) => undefined),
     inboxSeen: vi.fn(),
+    attentionSeen: vi.fn(),
+    onAttempts: escuchar('attempts'),
+    attemptPlan: vi.fn(async (_p: string) => planDeIntentos()),
+    attemptStart: vi.fn(async () => undefined),
+    attemptReview: vi.fn(async (_id: string) => intentoVista()),
+    attemptDiscard: vi.fn(async (_id: string, _commit: string | null) => undefined),
+    attemptSeen: vi.fn(),
     hasCapability: vi.fn(() => true),
     admiteArranque: vi.fn(() => true),
     lastCommand: vi.fn(async (_id: string) => 'npm test'),
+    peek: vi.fn(async (_id: string) => ({ type: 'peek' })),
+    reply: vi.fn(async (_id: string, _respuesta: object) => null as string | null),
     onAttached: escuchar('attached'),
     onOutput: escuchar('output'),
     onStatus: escuchar('status'),
-    onChats: escuchar('chats'),
-    onChatEvent: escuchar('chat-event'),
-    onChatTranscript: escuchar('chat-transcript'),
-    onChatTranscriptError: escuchar('chat-transcript-error'),
     onError: escuchar('error'),
     list: vi.fn(),
     create: vi.fn(),
@@ -82,24 +88,6 @@ function crearEntorno() {
     kill: vi.fn(),
     rename: vi.fn(),
     clear: vi.fn(),
-    chatList: vi.fn(),
-    legacyQuarantineSummary: vi.fn(),
-    legacyQuarantinePurge: vi.fn(),
-    chatCreate: vi.fn(),
-    worktreeSourceInspect: vi.fn(),
-    worktreeSourceInit: vi.fn(),
-    worktreeDiff: vi.fn(),
-    chatInput: vi.fn(),
-    chatSuscribir: vi.fn(),
-    chatHistoryBefore: vi.fn(),
-    chatDesuscribir: vi.fn(),
-    chatAprobar: vi.fn(),
-    chatResponder: vi.fn(),
-    chatDetener: vi.fn(),
-    chatRenombrar: vi.fn(),
-    chatBorrar: vi.fn(),
-    runtimeList: vi.fn(),
-    runtimeProbe: vi.fn(),
   }
   const mainFrame = {}
   const webContents = { id: 42, send: vi.fn(), isDestroyed: vi.fn(() => false), mainFrame }
@@ -149,11 +137,11 @@ describe('connectBridge seguro', () => {
   it('preserva código y retryability cuando un comando autoritativo falla', async () => {
     const entorno = crearEntorno()
     const evento = { sender: entorno.webContents, senderFrame: entorno.mainFrame }
-    entorno.client.chatInput.mockRejectedValue(
+    entorno.client.kill.mockRejectedValue(
       new DaemonRequestError('resultado desconocido', 'REQUEST_OUTCOME_UNKNOWN', false),
     )
 
-    await expect(entorno.invocar('estacion:chat-input', evento, ID, 'hola')).resolves.toEqual({
+    await expect(entorno.invocar('estacion:kill', evento, ID)).resolves.toEqual({
       ok: false,
       error: {
         message: 'resultado desconocido',
@@ -161,23 +149,6 @@ describe('connectBridge seguro', () => {
         retryable: false,
       },
     })
-  })
-
-  it('consulta y purga solo el resumen público de la cuarentena legacy', async () => {
-    const entorno = crearEntorno()
-    const evento = { sender: entorno.webContents, senderFrame: entorno.mainFrame }
-    entorno.client.legacyQuarantineSummary.mockResolvedValue({ orphanRecords: 3, orphanBytes: 2048 })
-    entorno.client.legacyQuarantinePurge.mockResolvedValue({ orphanRecords: 0, orphanBytes: 0 })
-
-    await expect(entorno.invocar('estacion:legacy-quarantine-summary', evento)).resolves.toEqual({
-      ok: true,
-      value: { orphanRecords: 3, orphanBytes: 2048 },
-    })
-    await expect(entorno.invocar('estacion:legacy-quarantine-purge', evento)).resolves.toEqual({
-      ok: true,
-      value: { orphanRecords: 0, orphanBytes: 0 },
-    })
-    expect(() => entorno.invocar('estacion:legacy-quarantine-summary', evento, 'raw')).toThrow(/argumentos IPC/)
   })
 
   it('lee y reenvía solo el estado de accesibilidad autoritativo de Electron', () => {
@@ -215,9 +186,6 @@ describe('connectBridge seguro', () => {
       /autorizado/,
     )
     expect(entorno.client.kill).not.toHaveBeenCalled()
-    expect(() =>
-      entorno.invocar('estacion:runtime-list', { sender: entorno.webContents, senderFrame: mainFrame }),
-    ).toThrow(/autorizado/)
   })
 
   it('descarta tipos, ids y payloads inválidos', () => {
@@ -231,31 +199,6 @@ describe('connectBridge seguro', () => {
     expect(entorno.client.resize).not.toHaveBeenCalled()
     expect(entorno.client.input).not.toHaveBeenCalled()
     expect(warn).toHaveBeenCalledTimes(2)
-  })
-
-  it('cablea alta y baja explícitas del chat activo', () => {
-    const entorno = crearEntorno()
-    const evento = { sender: entorno.webContents, senderFrame: entorno.mainFrame }
-    entorno.emitir('estacion:chat-suscribir', evento, ID, 17)
-    entorno.emitir('estacion:chat-desuscribir', evento, ID)
-    expect(entorno.client.chatSuscribir).toHaveBeenCalledWith(ID, 17)
-    expect(entorno.client.chatDesuscribir).toHaveBeenCalledWith(ID)
-  })
-
-  it('valida y correlaciona páginas históricas mediante invoke', async () => {
-    const entorno = crearEntorno()
-    const evento = { sender: entorno.webContents, senderFrame: entorno.mainFrame }
-    entorno.client.chatHistoryBefore.mockResolvedValue({
-      eventos: [],
-      secuencias: [],
-      beforeSeq: 1,
-      hasOlder: false,
-    })
-    await expect(entorno.invocar('estacion:chat-history-before', evento, ID, 7)).resolves.toMatchObject({
-      beforeSeq: 1,
-    })
-    expect(entorno.client.chatHistoryBefore).toHaveBeenCalledWith(ID, 7)
-    expect(() => entorno.invocar('estacion:chat-history-before', evento, ID, 0)).toThrow(/argumentos IPC/)
   })
 
   it('valida también lo que el demonio intenta enviar al renderer', () => {
@@ -300,12 +243,10 @@ describe('connectBridge seguro', () => {
 
   it('preserva código y retryability de los errores del daemon', () => {
     const entorno = crearEntorno()
-    ;(entorno.callbacks.error as (error: Error) => void)(
-      new DaemonRequestError('runtime no disponible', 'RUNTIME_UNAVAILABLE', true),
-    )
+    ;(entorno.callbacks.error as (error: Error) => void)(new DaemonRequestError('sin sitio', 'OVERLOADED', true))
     expect(entorno.webContents.send).toHaveBeenCalledWith('estacion:error', {
-      message: 'runtime no disponible',
-      code: 'RUNTIME_UNAVAILABLE',
+      message: 'sin sitio',
+      code: 'OVERLOADED',
       retryable: true,
     })
   })
@@ -327,7 +268,35 @@ describe('connectBridge seguro', () => {
       ['estacion:status', 'disconnected'],
       ['estacion:atencion', null],
       ['estacion:rutinas', null],
+      ['estacion:intentos', null],
     ])
+  })
+
+  it('los intentos: pasa lo que diga el daemon y lleva las órdenes de su ventana, con lo que devuelven', async () => {
+    const entorno = crearEntorno()
+    const evento = { sender: entorno.webContents, senderFrame: entorno.mainFrame }
+    ;(entorno.callbacks.attempts as (encargos: unknown) => void)([encargoVista()])
+    expect(entorno.webContents.send.mock.calls).toEqual([['estacion:intentos', [encargoVista()]]])
+    const { client, invocar } = entorno
+    const huella = 'a'.repeat(64)
+    await expect(invocar('estacion:intentos-plan', evento, 'web')).resolves.toEqual({
+      ok: true,
+      valor: planDeIntentos(),
+    })
+    await expect(invocar('estacion:intentos-empezar', evento, 'web', huella, ['claude'], 'Arregla')).resolves.toEqual({
+      ok: true,
+    })
+    expect(client.attemptStart).toHaveBeenCalledWith('web', huella, ['claude'], 'Arregla')
+    await expect(invocar('estacion:intento-revisar', evento, ID)).resolves.toEqual({ ok: true, valor: intentoVista() })
+    client.attemptDiscard.mockRejectedValueOnce(new DaemonRequestError('cambió', 'UNKNOWN_RESOURCE', false))
+    await expect(invocar('estacion:intento-descartar', evento, ID, null)).resolves.toMatchObject({
+      ok: false,
+      error: { message: 'cambió' },
+    })
+    expect(() => invocar('estacion:intentos-empezar', evento, 'web', huella, [], 'x')).toThrow(/inválidos/)
+    expect(() => invocar('estacion:intento-descartar', evento, ID, 'HEAD')).toThrow(/inválidos/)
+    entorno.emitir('estacion:intentos-vistos', evento, ID)
+    expect(client.attemptSeen).toHaveBeenCalledWith(ID)
   })
 
   it('las rutinas: pasa lo que diga el daemon y lleva las órdenes de su ventana, con su rechazo', async () => {
@@ -411,127 +380,15 @@ describe('connectBridge seguro', () => {
     expect(entorno.alCambiarVisibles.mock.calls).toEqual([[[ID]]])
   })
 
-  it('convierte errores genéricos y fallos de transcript sin filtrar objetos internos', () => {
+  it('convierte errores genéricos sin filtrar objetos internos', () => {
     const entorno = crearEntorno()
     ;(entorno.callbacks.error as (error: Error) => void)(new Error('falló'))
-    ;(entorno.callbacks['chat-transcript-error'] as (id: string, error: Error) => void)(ID, new Error('corrupto'))
 
     expect(entorno.webContents.send).toHaveBeenCalledWith('estacion:error', {
       message: 'falló',
       code: null,
       retryable: false,
     })
-    expect(entorno.webContents.send).toHaveBeenCalledWith('estacion:chat-transcript-error', ID, 'corrupto')
-  })
-
-  it('asocia invokes de agente a la ventana y valida sus argumentos', async () => {
-    const entorno = crearEntorno()
-    const evento = { sender: entorno.webContents, senderFrame: entorno.mainFrame }
-    entorno.client.runtimeList.mockResolvedValue([])
-    entorno.client.runtimeProbe.mockResolvedValue([])
-    entorno.client.chatCreate.mockResolvedValue({ id: ID })
-    entorno.client.worktreeSourceInspect.mockResolvedValue({ type: 'worktree-source-inspection' })
-    entorno.client.worktreeSourceInit.mockRejectedValue(
-      new DaemonRequestError('Git inicializado; crea el primer commit', 'WORKTREE_EMPTY_REPOSITORY', false),
-    )
-    entorno.client.worktreeDiff.mockResolvedValue({ type: 'worktree-diff', id: ID })
-    entorno.client.chatBorrar.mockResolvedValue(undefined)
-
-    await expect(entorno.invocar('estacion:runtime-list', evento)).resolves.toEqual([])
-    expect(entorno.client.runtimeList).toHaveBeenCalledOnce()
-    await expect(entorno.invocar('estacion:runtime-probe', evento, null, 'native-compat')).resolves.toEqual([])
-    expect(entorno.client.runtimeProbe).toHaveBeenCalledWith(undefined, 'native-compat')
-    expect(() => entorno.invocar('estacion:runtime-probe', evento, null, 'bypass')).toThrow(/inválidos/)
-    await expect(
-      entorno.invocar('estacion:chat-create', evento, '/tmp', 'hola', 'claude-agent-sdk', 'managed-safe'),
-    ).resolves.toEqual({ id: ID })
-    const consentimiento = { baseCommit: 'a'.repeat(40), revision: 'b'.repeat(64) }
-    await expect(
-      entorno.invocar(
-        'estacion:chat-create',
-        evento,
-        '/tmp',
-        'hola',
-        'claude-agent-sdk',
-        'managed-safe',
-        consentimiento,
-      ),
-    ).resolves.toEqual({ id: ID })
-    expect(entorno.client.chatCreate).toHaveBeenLastCalledWith(
-      '/tmp',
-      'hola',
-      'claude-agent-sdk',
-      'managed-safe',
-      consentimiento,
-    )
-    await expect(entorno.invocar('estacion:worktree-source-inspect', evento, '/tmp')).resolves.toMatchObject({
-      ok: true,
-      inspection: { type: 'worktree-source-inspection' },
-    })
-    entorno.client.worktreeSourceInspect.mockRejectedValueOnce(
-      new DaemonRequestError('el directorio no contiene un repo Git', 'NOT_A_GIT_REPOSITORY', false),
-    )
-    await expect(entorno.invocar('estacion:worktree-source-inspect', evento, '/tmp')).resolves.toEqual({
-      ok: false,
-      error: {
-        message: 'el directorio no contiene un repo Git',
-        code: 'NOT_A_GIT_REPOSITORY',
-        retryable: false,
-      },
-    })
-    await expect(entorno.invocar('estacion:worktree-source-init', evento, '/tmp')).resolves.toEqual({
-      ok: false,
-      error: {
-        message: 'Git inicializado; crea el primer commit',
-        code: 'WORKTREE_EMPTY_REPOSITORY',
-        retryable: false,
-      },
-    })
-    entorno.client.worktreeSourceInit.mockResolvedValueOnce({ type: 'worktree-source-inspection' })
-    await expect(entorno.invocar('estacion:worktree-source-init', evento, '/tmp')).resolves.toEqual({
-      ok: true,
-      inspection: { type: 'worktree-source-inspection' },
-    })
-    await expect(entorno.invocar('estacion:worktree-diff', evento, ID)).resolves.toMatchObject({
-      type: 'worktree-diff',
-    })
-    await expect(entorno.invocar('estacion:worktree-source-inspect', evento, '../escape')).rejects.toThrow(/inválidos/)
-    await expect(entorno.invocar('estacion:worktree-source-init', evento, '../escape')).rejects.toThrow(/inválidos/)
-    expect(() => entorno.invocar('estacion:worktree-diff', evento, '../escape')).toThrow(/inválidos/)
-    expect(() =>
-      entorno.invocar('estacion:chat-create', evento, '../escape', 'hola', 'claude-agent-sdk', 'managed-safe'),
-    ).toThrow(/inválidos/)
-    await expect(entorno.invocar('estacion:chat-borrar', evento, ID)).resolves.toBeUndefined()
-    expect(entorno.client.chatBorrar).toHaveBeenCalledWith(ID)
-    expect(() => entorno.invocar('estacion:runtime-list', { sender: {}, senderFrame: entorno.mainFrame })).toThrow(
-      /autorizado/,
-    )
-  })
-
-  it('espera decisiones del chat, conserva errores tipados y falla cerrado tras desmontar', async () => {
-    const entorno = crearEntorno()
-    const evento = { sender: entorno.webContents, senderFrame: entorno.mainFrame }
-    entorno.client.chatAprobar.mockResolvedValue(undefined)
-    entorno.client.chatResponder.mockRejectedValue(
-      new DaemonRequestError('la pregunta ya fue resuelta', 'UNKNOWN_RESOURCE', false),
-    )
-
-    await expect(
-      entorno.invocar('estacion:chat-aprobar', evento, ID, 'approval-1', false, 'denegado'),
-    ).resolves.toBeUndefined()
-    expect(entorno.client.chatAprobar).toHaveBeenCalledWith(ID, 'approval-1', false, 'denegado')
-    await expect(entorno.invocar('estacion:chat-responder', evento, ID, 'question-1', 'sí')).rejects.toMatchObject({
-      code: 'UNKNOWN_RESOURCE',
-      retryable: false,
-    })
-    expect(() => entorno.invocar('estacion:chat-aprobar', evento, '../chat', 'approval-1', true, null)).toThrow(
-      /argumentos IPC inválidos/,
-    )
-
-    entorno.baja()
-    expect(() => entorno.invocar('estacion:chat-aprobar', evento, ID, 'approval-1', true, null)).toThrow(
-      /remitente IPC no autorizado/,
-    )
   })
 
   it('dice cuáles de las rutas pedidas son una carpeta', async () => {
@@ -565,6 +422,29 @@ describe('connectBridge seguro', () => {
     expect(() => entorno.invocar('estacion:admite-arranque', { ...valido, sender: {} })).toThrow(/autorizado/)
   })
 
+  it('la mesa: solo a su ventana, y un fallo del daemon no rompe el vistazo ni se da por enviado', async () => {
+    const entorno = crearEntorno()
+    const valido = { sender: entorno.webContents, senderFrame: entorno.mainFrame }
+    const id = '0123456789abcdef'
+    const respuesta = { seq: 1, texto: 'sigue' }
+    entorno.client.hasCapability.mockReturnValue(false)
+    expect(entorno.invocar('estacion:admite-mesa', valido)).toBe(false)
+    expect(entorno.client.hasCapability).toHaveBeenLastCalledWith('desk')
+    await expect(entorno.invocar('estacion:mesa-vistazo', valido, id)).resolves.toEqual({ type: 'peek' })
+    expect(entorno.client.peek).toHaveBeenCalledExactlyOnceWith(id)
+    await expect(entorno.invocar('estacion:mesa-responder', valido, id, respuesta)).resolves.toBeNull()
+    expect(entorno.client.reply).toHaveBeenCalledExactlyOnceWith(id, respuesta)
+    entorno.client.peek.mockRejectedValueOnce(new Error('x'))
+    entorno.client.reply.mockRejectedValueOnce(new Error('x'))
+    await expect(entorno.invocar('estacion:mesa-vistazo', valido, id)).resolves.toBeNull()
+    await expect(entorno.invocar('estacion:mesa-responder', valido, id, respuesta)).resolves.toBe('sin-conexion')
+    const ajeno = { ...valido, sender: {} }
+    await expect(entorno.invocar('estacion:mesa-responder', ajeno, id, respuesta)).rejects.toThrow(/autorizado/)
+    entorno.emitir('estacion:atencion-vista', valido, id, 4)
+    entorno.emitir('estacion:atencion-vista', valido, id, -1)
+    expect(entorno.client.attentionSeen.mock.calls).toEqual([[id, 4]])
+  })
+
   it('da el último comando de una terminal solo a su ventana', async () => {
     const entorno = crearEntorno()
     const valido = { sender: entorno.webContents, senderFrame: entorno.mainFrame }
@@ -574,9 +454,12 @@ describe('connectBridge seguro', () => {
     expect(() => entorno.invocar('estacion:ultimo-comando', { ...valido, sender: {} }, id)).toThrow(/autorizado/)
   })
 
-  it('desregistra todos los listeners al desmontar', () => {
+  it('desregistra todos los listeners al desmontar, y los invokes de esa ventana fallan cerrado', () => {
     const entorno = crearEntorno()
     entorno.baja()
+    expect(() =>
+      entorno.invocar('estacion:kill', { sender: entorno.webContents, senderFrame: entorno.mainFrame }, ID),
+    ).toThrow(/remitente IPC no autorizado/)
     expect([...electronMock.listeners.values()].every((listeners) => listeners.size === 0)).toBe(true)
     expect([...electronMock.appListeners.values()].every((listeners) => listeners.size === 0)).toBe(true)
   })
@@ -631,6 +514,39 @@ describe('PtyRendererFlow', () => {
     flow.acknowledgeOutput(ID, 1, 2)
     flow.acknowledgeSnapshot(ID, 1)
     expect(send).toHaveBeenCalledTimes(3)
+    flow.dispose()
+  })
+
+  it('entrega de una vez lo que llegó mientras el renderer estaba ocupado, sin partir más que por el tope', () => {
+    const send = vi.fn()
+    const flow = new PtyRendererFlow(send, vi.fn(), { maxChunkBytes: 4, writeTimeoutMs: 1_000 })
+    flow.beginAttach(ID)
+    flow.attached(ID, '')
+    flow.acknowledgeSnapshot(ID, 1)
+    // Lecturas de la PTY: la segunda y la tercera parten una «á».
+    flow.output(ID, new Uint8Array([1]))
+    flow.output(ID, new Uint8Array([2, 0xc3]))
+    flow.output(ID, new Uint8Array([0xa1]))
+    flow.output(ID, new Uint8Array([3, 4]))
+    expect(send).toHaveBeenLastCalledWith('estacion:output', ID, 1, 1, new Uint8Array([1]))
+
+    flow.acknowledgeOutput(ID, 1, 1)
+    expect(send).toHaveBeenLastCalledWith('estacion:output', ID, 1, 2, new Uint8Array([2, 0xc3, 0xa1]))
+    flow.acknowledgeOutput(ID, 1, 2)
+    expect(send).toHaveBeenLastCalledWith('estacion:output', ID, 1, 3, new Uint8Array([3, 4]))
+    expect(send).toHaveBeenCalledTimes(4)
+    flow.dispose()
+  })
+
+  it('no resincroniza por el número de lecturas, que en macOS son de 1 KB, sino por lo que ocupan', () => {
+    const send = vi.fn()
+    const flow = new PtyRendererFlow(send, vi.fn())
+    flow.beginAttach(ID)
+    const lecturas = MAX_RENDERER_PTY_QUEUE_BYTES / 1024
+    for (let i = 0; i < lecturas; i++) flow.output(ID, new Uint8Array(1024))
+    expect(send).not.toHaveBeenCalled()
+    flow.output(ID, new Uint8Array(1))
+    expect(send).toHaveBeenLastCalledWith('estacion:pty-resync', ID, 'la cola de render PTY excedió su presupuesto')
     flow.dispose()
   })
 

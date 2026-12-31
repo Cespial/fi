@@ -167,6 +167,16 @@ export async function identificar(pid: number): Promise<Huerfano | null> {
   return inicio === undefined ? null : { pid, inicio }
 }
 
+/** Espera a que muera ese proceso; `false` si al cabo del plazo sigue vivo. */
+export async function esperarFin({ pid, inicio }: Huerfano, plazoMs: number): Promise<boolean> {
+  const limite = Date.now() + plazoMs
+  while ((await listarProcesos()).get(pid)?.inicio === inicio) {
+    if (Date.now() >= limite) return false
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+  return true
+}
+
 /** Termina lo que dejó corriendo un proceso que murió sin poder limpiar. Si el pid ya es de otro, no toca nada. */
 export async function terminarHuerfano({ pid, inicio }: Huerfano, graciaMs: number): Promise<void> {
   const proceso = (await listarProcesos()).get(pid)
@@ -175,6 +185,64 @@ export async function terminarHuerfano({ pid, inicio }: Huerfano, graciaMs: numb
   await descendientes.senalar('SIGTERM')
   descendientes.soltarRaiz()
   await matarTodo(pid, descendientes, 'SIGTERM', graciaMs)
+}
+
+function salidaDe(programa: string, argumentos: string[]): Promise<string> {
+  return new Promise((resolve) => {
+    const opciones = { maxBuffer: 16 * 1024 * 1024, timeout: 20_000 }
+    execFile(programa, argumentos, opciones, (_error, salida) => resolve(salida))
+  })
+}
+
+/** Entre cuándo y cuándo corrió el agente, en ms. */
+export interface Ventana {
+  desde: number
+  hasta: number
+}
+
+/**
+ * Los procesos de este usuario que trabajan dentro de esa carpeta sin terminal: lo que un agente
+ * dejó despegado (`setsid`), que ya no es descendiente suyo. Solo los nacidos mientras corría, y lo que
+ * ellos lanzaran después: un editor abierto luego en la copia es del usuario.
+ */
+async function despegadosEn(carpeta: string, { desde, hasta }: Ventana): Promise<number[]> {
+  const uid = String(process.getuid!())
+  // lsof sale con 1 si no puede leer alguno; lo que sí leyó vale.
+  const salida = await salidaDe('/usr/sbin/lsof', ['-w', '-a', '-u', uid, '-d', 'cwd', '-Fpn'])
+  const dentro = [...salida.matchAll(/^p(\d+)\n(?:f.*\n)?n(.*)$/gm)]
+    .filter(([, pid, ruta]) => Number(pid) !== process.pid && `${ruta}/`.startsWith(`${carpeta}/`))
+    .map(([, pid]) => Number(pid))
+  if (dentro.length === 0) return []
+  const terminales = await salidaDe('/bin/ps', ['-o', 'pid=,tty=', '-p', dentro.join(',')])
+  const sinTerminal = [...terminales.matchAll(/^\s*(\d+)\s+\?\?\s*$/gm)].map(([, pid]) => Number(pid))
+  const procesos = await listarProcesos()
+  const esSuyo = (pid: number): boolean => {
+    const proceso = procesos.get(pid)
+    if (proceso === undefined || pid <= 1 || pid === process.pid) return false
+    // `ps` da segundos enteros.
+    const nacio = Date.parse(`${proceso.inicio} UTC`)
+    return (nacio > desde - 1_000 && nacio <= hasta) || (nacio > hasta && esSuyo(proceso.padre))
+  }
+  return sinTerminal.filter(esSuyo)
+}
+
+/** Termina lo que quede trabajando en esa carpeta sin terminal; al cabo de la gracia, SIGKILL. */
+export async function terminarDespegados(carpeta: string, ventana: Ventana, graciaMs = 1_000): Promise<void> {
+  const limite = Date.now() + graciaMs
+  for (;;) {
+    const vivos = await despegadosEn(carpeta, ventana)
+    if (vivos.length === 0) return
+    const senal = Date.now() < limite ? 'SIGTERM' : 'SIGKILL'
+    for (const pid of vivos) {
+      try {
+        process.kill(pid, senal)
+      } catch {
+        // Murió entre medias.
+      }
+    }
+    if (Date.now() > limite + 10 * graciaMs) return
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
 }
 
 /** Espera una línea y se convierte en el programa, con el mismo pid. Si la tubería se cierra sin ella, sale. */

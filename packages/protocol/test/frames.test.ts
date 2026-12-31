@@ -126,11 +126,11 @@ test('rechaza una trama de control mayor de 1 MiB antes de escribirla', () => {
   expect(() =>
     encodeControl(
       requestMessage('large-1', {
-        t: 'chat-create',
+        t: 'create',
         cwd: '/p',
-        prompt: 'x'.repeat(1024 * 1024),
-        runtimeId: 'claude-agent-sdk',
-        profile: 'managed-safe',
+        command: 'x'.repeat(1024 * 1024),
+        cols: 80,
+        rows: 24,
       }),
     ),
   ).toThrow(/excede/)

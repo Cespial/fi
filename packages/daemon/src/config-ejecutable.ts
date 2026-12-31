@@ -8,7 +8,7 @@ import {
 } from '@estacion/protocol/proyectos'
 
 /** Único punto del daemon y de `fi-bucle` donde se abre, se comprueba y se lee `config.json`. Lanza si no se puede leer. */
-export function leerConfigEjecutable(home: string): ConfigEjecutable & { encabezado: boolean } {
+export function leerConfigEjecutable(home: string): ConfigEjecutable & { encabezado: boolean; claro: boolean } {
   const ruta = join(home, '.fi', 'config.json')
   // `O_NONBLOCK`: abrir un FIFO sin escritor esperaría para siempre.
   const archivo = openSync(ruta, constants.O_RDONLY | constants.O_NONBLOCK)
@@ -24,8 +24,8 @@ export function leerConfigEjecutable(home: string): ConfigEjecutable & { encabez
       // Mal escrito y además ajeno: pesa más lo segundo, y no vale nada de lo anterior.
       if (aviso === null) throw error
     }
-    const encabezado = (crudo as { encabezado?: unknown } | null)?.encabezado !== false
-    return { ...fusionarEjecutables(crudo, aviso), encabezado }
+    const { encabezado, tema } = (crudo ?? {}) as { encabezado?: unknown; tema?: unknown }
+    return { ...fusionarEjecutables(crudo, aviso), encabezado: encabezado !== false, claro: tema === 'claro' }
   } finally {
     closeSync(archivo)
   }

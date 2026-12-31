@@ -12,13 +12,7 @@ const E2E_DIR = dirname(fileURLToPath(import.meta.url))
 const REPOSITORY_ROOT = resolve(E2E_DIR, '../../../..')
 const MAIN_ENTRY = join(REPOSITORY_ROOT, 'apps/estacion/out/main/index.js')
 const DAEMON_ENTRY = join(REPOSITORY_ROOT, 'apps/estacion/e2e/daemon-entry.mjs')
-const FAKE_DAEMON_ENTRY = join(REPOSITORY_ROOT, 'apps/estacion/e2e/dist/fake-termd.mjs')
 const SIN_MOLESTAR = EJECUTABLE === undefined ? [] : ['-r', join(E2E_DIR, 'sin-molestar.cjs')]
-const CODEX_EXECUTABLE = join(
-  REPOSITORY_ROOT,
-  'node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex',
-)
-
 /** El panel con foco: las demás terminales siguen montadas, ocultas o a su lado. */
 export const PANEL = '.panel-caja:not(.panel-sin-foco)'
 
@@ -45,16 +39,13 @@ function environmentFor(home: string): Record<string, string> {
     LANG: 'en_US.UTF-8',
     NODE_ENV: 'test',
     ESTACION_DAEMON_ENTRY: DAEMON_ENTRY,
-    ESTACION_CODEX_EXECUTABLE: CODEX_EXECUTABLE,
   }
 }
 
-async function assertBuildExists(daemonEntry: string): Promise<void> {
+async function assertBuildExists(): Promise<void> {
   try {
     await Promise.all([
       access(MAIN_ENTRY, constants.R_OK),
-      access(daemonEntry, constants.R_OK),
-      access(CODEX_EXECUTABLE, constants.X_OK),
       access(join(REPOSITORY_ROOT, 'packages/daemon/dist/termd.mjs'), constants.R_OK),
     ])
   } catch (error) {
@@ -170,25 +161,22 @@ export const otroEnter = async (page: Page): Promise<void> => {
 }
 
 export interface LaunchEstacionOptions {
-  provider?: 'production' | 'fake'
-  /** Enciende la vista de chat propia, oculta por defecto. */
-  chatPropio?: boolean
-  /** Resto de `config.json` del HOME aislado. */
+  /** `config.json` del HOME aislado. */
   config?: Record<string, unknown>
   /** `.zshrc` del HOME aislado: la primera terminal se abre sola y ya lo lee. */
   zshrc?: string
   /** Guion que hace de `fi-dictado`. Sin él no se ofrece dictar: las pruebas nunca abren el micrófono. */
   dictado?: string
+  /** `termd.mjs` de otra versión con el que arranca, hasta que se borre `e2e-termd`. */
+  daemonAnterior?: string
 }
 
 export async function launchEstacion(options: LaunchEstacionOptions = {}): Promise<EstacionE2E> {
   if (process.platform !== 'darwin' || process.arch !== 'arm64') {
     throw new Error('el gate Electron v1 requiere macOS Apple Silicon')
   }
-  const daemonEntry = options.provider === 'fake' ? FAKE_DAEMON_ENTRY : DAEMON_ENTRY
-  await assertBuildExists(daemonEntry)
-
-  return await arrancar(await prepararHome(options), daemonEntry)
+  await assertBuildExists()
+  return await arrancar(await prepararHome(options))
 }
 
 async function prepararHome(options: LaunchEstacionOptions): Promise<string> {
@@ -206,15 +194,15 @@ async function prepararHome(options: LaunchEstacionOptions): Promise<string> {
   if (options.dictado !== undefined) {
     await writeFile(join(projectRoot, DICTADO_FALSO), options.dictado, { mode: 0o755 })
   }
-  const config = { ...options.config, ...(options.chatPropio && { chatPropio: true }) }
-  if (Object.keys(config).length > 0) {
+  if (options.daemonAnterior !== undefined) await writeFile(join(userData, 'e2e-termd'), options.daemonAnterior)
+  if (options.config !== undefined) {
     await mkdir(join(projectRoot, '.fi'), { recursive: true })
-    await writeFile(join(projectRoot, '.fi/config.json'), JSON.stringify(config))
+    await writeFile(join(projectRoot, '.fi/config.json'), JSON.stringify(options.config))
   }
   return temporaryRoot
 }
 
-async function arrancar(temporaryRoot: string, daemonEntry: string): Promise<EstacionE2E> {
+async function arrancar(temporaryRoot: string): Promise<EstacionE2E> {
   const projectRoot = join(temporaryRoot, 'project')
   const userData = join(temporaryRoot, 'user-data')
   const conDictado = await access(join(projectRoot, DICTADO_FALSO)).then(
@@ -280,7 +268,7 @@ async function arrancar(temporaryRoot: string, daemonEntry: string): Promise<Est
     // Aquí y no antes: si no llegó a salir, `close` tiene que recogerla con su daemon.
     closed = true
     await entretanto?.()
-    return await arrancar(temporaryRoot, daemonEntry)
+    return await arrancar(temporaryRoot)
   }
 
   try {
@@ -290,7 +278,6 @@ async function arrancar(temporaryRoot: string, daemonEntry: string): Promise<Est
       args: [...SIN_MOLESTAR, `--user-data-dir=${userData}`, MAIN_ENTRY],
       env: {
         ...environmentFor(projectRoot),
-        ESTACION_DAEMON_ENTRY: daemonEntry,
         ...(conDictado && { FI_DICTADO_AUXILIAR: join(projectRoot, DICTADO_FALSO) }),
       },
       timeout: 30_000,

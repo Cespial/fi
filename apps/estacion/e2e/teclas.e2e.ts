@@ -16,7 +16,7 @@ system 'stty sane';
 `
 
 test('lo que recibe una CLI: ⇧↵, Tab, una imagen pegada y un archivo soltado', async () => {
-  const { electronApp, page, projectRoot, close } = await launchEstacion({ provider: 'fake' })
+  const { electronApp, page, projectRoot, close } = await launchEstacion()
   const pantalla = page.locator(`${PANEL} .xterm-accessibility-tree`)
   const teclado = page.locator(`${PANEL} .xterm-helper-textarea`)
   const recibido = async (hex: string) => {

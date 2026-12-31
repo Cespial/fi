@@ -8,13 +8,14 @@ import {
   type WebContents,
 } from 'electron'
 import { DaemonClient, DaemonRequestError, type CreateOptions } from '@estacion/client'
-import type { ExecutionProfile, SessionAttention, TrackedChangesConsent } from '@estacion/protocol'
+import type { Respuesta, SessionAttention, Vistazo } from '@estacion/protocol'
 import {
   type EstacionErrorPayload,
-  MAX_TEXTO_TERMINAL,
+  type ResultadoDeRespuesta,
   validarIpcDesdeRenderer,
   validarIpcHaciaRenderer,
 } from '../shared/ipc-seguro.js'
+import { concatenar } from './cola-salida.js'
 import type { OrigenDeSesion } from './conectar-avisos.js'
 import { leerRama } from './rama-git.js'
 
@@ -33,7 +34,7 @@ interface PtyFlowState {
   generation: number
   nextSequence: number
   retainedBytes: number
-  queue: PtyQueuedChunk[]
+  queue: Uint8Array[]
   inFlight: PtyQueuedChunk | undefined
   awaitingSnapshotAck: boolean
   timer: ReturnType<typeof setTimeout> | undefined
@@ -47,13 +48,17 @@ export interface PtyRendererFlowOptions {
 }
 
 export const MAX_RENDERER_PTY_QUEUE_BYTES = 4 * 1024 * 1024
-export const MAX_RENDERER_PTY_QUEUE_CHUNKS = 256
+/** En macOS cada lectura de la PTY trae como mucho 1 KB: el que limita es el tope de bytes. */
+export const MAX_RENDERER_PTY_QUEUE_CHUNKS = 16 * 1024
+/** xterm parsea cada entrega de un tirón: más grande, dejaría esperando a las teclas y a los demás paneles. */
+export const MAX_RENDERER_PTY_CHUNK_BYTES = 64 * 1024
 export const RENDERER_PTY_WRITE_TIMEOUT_MS = 30_000
 
 /**
  * Puerta de crédito entre el socket ya acotado y el parser asíncrono de
  * xterm. Solo mantiene un chunk main→renderer en vuelo; el siguiente no cruza
- * Electron hasta que `Terminal.write(..., callback)` lo confirme.
+ * Electron hasta que `Terminal.write(..., callback)` lo confirme. Lo que llegó
+ * entretanto va junto en él.
  */
 export class PtyRendererFlow {
   #states = new Map<string, PtyFlowState>()
@@ -71,7 +76,7 @@ export class PtyRendererFlow {
     this.#maxQueueBytes = options.maxQueueBytes ?? MAX_RENDERER_PTY_QUEUE_BYTES
     this.#maxQueueChunks = options.maxQueueChunks ?? MAX_RENDERER_PTY_QUEUE_CHUNKS
     this.#writeTimeoutMs = options.writeTimeoutMs ?? RENDERER_PTY_WRITE_TIMEOUT_MS
-    this.#maxChunkBytes = options.maxChunkBytes ?? MAX_TEXTO_TERMINAL
+    this.#maxChunkBytes = options.maxChunkBytes ?? MAX_RENDERER_PTY_CHUNK_BYTES
     for (const [value, label] of [
       [this.#maxQueueBytes, 'maxQueueBytes'],
       [this.#maxQueueChunks, 'maxQueueChunks'],
@@ -121,7 +126,7 @@ export class PtyRendererFlow {
     }
     for (let offset = 0; offset < data.byteLength; offset += this.#maxChunkBytes) {
       const part = data.subarray(offset, Math.min(offset + this.#maxChunkBytes, data.byteLength))
-      state.queue.push({ sequence: state.nextSequence++, data: part })
+      state.queue.push(part)
       state.retainedBytes += part.byteLength
     }
     this.#flush(id, state)
@@ -167,8 +172,13 @@ export class PtyRendererFlow {
 
   #flush(id: string, state: PtyFlowState): void {
     if (this.#states.get(id) !== state || state.awaitingSnapshotAck || state.inFlight !== undefined) return
-    const chunk = state.queue.shift()
-    if (chunk === undefined) return
+    if (state.queue.length === 0) return
+    let cuantos = 0
+    let bytes = 0
+    do bytes += state.queue[cuantos++]!.byteLength
+    while (cuantos < state.queue.length && bytes + state.queue[cuantos]!.byteLength <= this.#maxChunkBytes)
+    // Por bytes y no como texto: un carácter puede llegar partido entre dos lecturas.
+    const chunk = { sequence: state.nextSequence++, data: concatenar(state.queue.splice(0, cuantos)) }
     state.inFlight = chunk
     this.send('estacion:output', id, state.generation, chunk.sequence, chunk.data)
     this.#armTimeout(id, state, 'el renderer no drenó la salida PTY')
@@ -214,22 +224,13 @@ function errorPayload(error: Error): EstacionErrorPayload {
     : { message: error.message, code: null, retryable: false }
 }
 
-type AuthoritativeCommandResult = { ok: true } | { ok: false; error: EstacionErrorPayload }
-type AuthoritativeValueResult<T> = { ok: true; value: T } | { ok: false; error: EstacionErrorPayload }
+type AuthoritativeCommandResult = { ok: true; valor?: unknown } | { ok: false; error: EstacionErrorPayload }
 
-async function authoritativeCommand(operation: () => Promise<void>): Promise<AuthoritativeCommandResult> {
+/** `valor` solo va si la orden devuelve algo. */
+async function authoritativeCommand(operation: () => Promise<unknown>): Promise<AuthoritativeCommandResult> {
   try {
-    await operation()
-    return { ok: true }
-  } catch (error) {
-    const normalized = error instanceof Error ? error : new Error(String(error))
-    return { ok: false, error: errorPayload(normalized) }
-  }
-}
-
-async function authoritativeValue<T>(operation: () => Promise<T>): Promise<AuthoritativeValueResult<T>> {
-  try {
-    return { ok: true, value: await operation() }
+    const valor = await operation()
+    return valor === undefined ? { ok: true } : { ok: true, valor }
   } catch (error) {
     const normalized = error instanceof Error ? error : new Error(String(error))
     return { ok: false, error: errorPayload(normalized) }
@@ -277,62 +278,21 @@ function registerInvokeHandlers(): void {
   ipcMain.handle('estacion:ultimo-comando', (event, ...args: unknown[]) =>
     bindingFor(event, 'estacion:ultimo-comando', args).client.lastCommand(args[0] as string),
   )
+  ipcMain.handle('estacion:admite-mesa', (event, ...args: unknown[]) =>
+    bindingFor(event, 'estacion:admite-mesa', args).client.hasCapability('desk'),
+  )
+  ipcMain.handle('estacion:mesa-vistazo', async (event, ...args: unknown[]): Promise<Vistazo | null> => {
+    const { client } = bindingFor(event, 'estacion:mesa-vistazo', args)
+    // Se repite varias veces por segundo: si uno falla, ya vendrá otro.
+    return client.peek(args[0] as string).catch(() => null)
+  })
+  ipcMain.handle('estacion:mesa-responder', async (event, ...args: unknown[]): Promise<ResultadoDeRespuesta> => {
+    const { client } = bindingFor(event, 'estacion:mesa-responder', args)
+    return client.reply(args[0] as string, args[1] as Respuesta).catch(() => 'sin-conexion' as const)
+  })
   ipcMain.handle('estacion:rama-git', async (event, ...args: unknown[]) => {
     bindingFor(event, 'estacion:rama-git', args)
     return leerRama(args[0] as string)
-  })
-  ipcMain.handle('estacion:runtime-list', (event, ...args: unknown[]) => {
-    return bindingFor(event, 'estacion:runtime-list', args).client.runtimeList()
-  })
-  ipcMain.handle('estacion:runtime-probe', (event, ...args: unknown[]) => {
-    const [runtimeId, profile] = args as [string | null, ExecutionProfile]
-    return bindingFor(event, 'estacion:runtime-probe', args).client.runtimeProbe(runtimeId ?? undefined, profile)
-  })
-  ipcMain.handle('estacion:chat-create', (event, ...args: unknown[]) => {
-    const [cwd, prompt, runtimeId, profile, trackedChangesConsent] = args as [
-      string,
-      string,
-      string,
-      ExecutionProfile,
-      TrackedChangesConsent | null,
-    ]
-    return bindingFor(event, 'estacion:chat-create', args).client.chatCreate(
-      cwd,
-      prompt,
-      runtimeId,
-      profile,
-      trackedChangesConsent ?? undefined,
-    )
-  })
-  ipcMain.handle('estacion:worktree-source-inspect', async (event, ...args: unknown[]) => {
-    const [cwd] = args as [string]
-    try {
-      const inspection = await bindingFor(event, 'estacion:worktree-source-inspect', args).client.worktreeSourceInspect(
-        cwd,
-      )
-      return { ok: true as const, inspection }
-    } catch (error) {
-      if (error instanceof DaemonRequestError) return { ok: false as const, error: errorPayload(error) }
-      throw error
-    }
-  })
-  ipcMain.handle('estacion:worktree-source-init', async (event, ...args: unknown[]) => {
-    const [cwd] = args as [string]
-    try {
-      const inspection = await bindingFor(event, 'estacion:worktree-source-init', args).client.worktreeSourceInit(cwd)
-      return { ok: true as const, inspection }
-    } catch (error) {
-      if (error instanceof DaemonRequestError) return { ok: false as const, error: errorPayload(error) }
-      throw error
-    }
-  })
-  ipcMain.handle('estacion:worktree-diff', (event, ...args: unknown[]) => {
-    const [id] = args as [string]
-    return bindingFor(event, 'estacion:worktree-diff', args).client.worktreeDiff(id)
-  })
-  ipcMain.handle('estacion:chat-borrar', (event, ...args: unknown[]) => {
-    const [id] = args as [string]
-    return bindingFor(event, 'estacion:chat-borrar', args).client.chatBorrar(id)
   })
   ipcMain.handle('estacion:kill', (event, ...args: unknown[]) => {
     const [id] = args as [string]
@@ -349,30 +309,23 @@ function registerInvokeHandlers(): void {
     const client = bindingFor(event, 'estacion:rutina-correr', args).client
     return authoritativeCommand(() => client.routineRun(proyecto, rutina, huella))
   })
-  ipcMain.handle('estacion:chat-input', (event, ...args: unknown[]) => {
-    const [id, texto] = args as [string, string]
-    const client = bindingFor(event, 'estacion:chat-input', args).client
-    return authoritativeCommand(() => client.chatInput(id, texto))
+  ipcMain.handle('estacion:intentos-plan', (event, ...args: unknown[]) => {
+    const client = bindingFor(event, 'estacion:intentos-plan', args).client
+    return authoritativeCommand(() => client.attemptPlan(args[0] as string))
   })
-  ipcMain.handle('estacion:legacy-quarantine-summary', (event, ...args: unknown[]) => {
-    const client = bindingFor(event, 'estacion:legacy-quarantine-summary', args).client
-    return authoritativeValue(() => client.legacyQuarantineSummary())
+  ipcMain.handle('estacion:intentos-empezar', (event, ...args: unknown[]) => {
+    const client = bindingFor(event, 'estacion:intentos-empezar', args).client
+    const [proyecto, huella, agentes, encargo] = args as [string, string, string[], string]
+    return authoritativeCommand(() => client.attemptStart(proyecto, huella, agentes, encargo))
   })
-  ipcMain.handle('estacion:legacy-quarantine-purge', (event, ...args: unknown[]) => {
-    const client = bindingFor(event, 'estacion:legacy-quarantine-purge', args).client
-    return authoritativeValue(() => client.legacyQuarantinePurge())
+  ipcMain.handle('estacion:intento-revisar', (event, ...args: unknown[]) => {
+    const client = bindingFor(event, 'estacion:intento-revisar', args).client
+    return authoritativeCommand(() => client.attemptReview(args[0] as string))
   })
-  ipcMain.handle('estacion:chat-history-before', (event, ...args: unknown[]) => {
-    const [id, beforeSeq] = args as [string, number]
-    return bindingFor(event, 'estacion:chat-history-before', args).client.chatHistoryBefore(id, beforeSeq)
-  })
-  ipcMain.handle('estacion:chat-aprobar', (event, ...args: unknown[]) => {
-    const [id, aprobacionId, permitir, razon] = args as [string, string, boolean, string | null]
-    return bindingFor(event, 'estacion:chat-aprobar', args).client.chatAprobar(id, aprobacionId, permitir, razon)
-  })
-  ipcMain.handle('estacion:chat-responder', (event, ...args: unknown[]) => {
-    const [id, preguntaId, respuesta] = args as [string, string, string]
-    return bindingFor(event, 'estacion:chat-responder', args).client.chatResponder(id, preguntaId, respuesta)
+  ipcMain.handle('estacion:intento-descartar', (event, ...args: unknown[]) => {
+    const client = bindingFor(event, 'estacion:intento-descartar', args).client
+    const [id, marca] = args as [string, string | null]
+    return authoritativeCommand(() => client.attemptDiscard(id, marca))
   })
 }
 
@@ -442,6 +395,7 @@ export function connectBridge(
     }),
     // El daemon las manda enteras tras cada `list`: aquí no hace falta recordarlas.
     client.onRoutines((estado) => forward('estacion:rutinas', estado)),
+    client.onAttempts((encargos) => forward('estacion:intentos', encargos)),
     client.onAttached((id, snapshot) => {
       if (!validarIpcHaciaRenderer('estacion:attached', [id, snapshot, 1])) {
         forward('estacion:attached', id, snapshot, 1)
@@ -466,14 +420,9 @@ export function connectBridge(
         atencion = []
         forward('estacion:atencion', null)
         forward('estacion:rutinas', null)
+        forward('estacion:intentos', null)
       }
     }),
-    client.onChats((chats) => forward('estacion:chats', chats)),
-    client.onChatEvent((id, evento, seq) => forward('estacion:chat-event', id, evento, seq)),
-    client.onChatTranscript((id, eventos, startSeq, nextSeq, truncated) =>
-      forward('estacion:chat-transcript', id, eventos, startSeq, nextSeq, truncated),
-    ),
-    client.onChatTranscriptError((id, error) => forward('estacion:chat-transcript-error', id, error.message)),
     client.onError((error) => forward('estacion:error', errorPayload(error))),
   ]
 
@@ -518,14 +467,9 @@ export function connectBridge(
   on<[string, string | null]>('estacion:rename', (id, name) => client.rename(id, name))
   on<[string]>('estacion:clear', (id) => client.clear(id))
 
+  on<[string, number]>('estacion:atencion-vista', (id, seq) => client.attentionSeen(id, seq))
   on<[string]>('estacion:bandeja-vista', (id) => client.inboxSeen(id))
-  on('estacion:chat-list', () => client.chatList())
-  on<[string, number | null]>('estacion:chat-suscribir', (id, afterSeq) =>
-    client.chatSuscribir(id, afterSeq ?? undefined),
-  )
-  on<[string]>('estacion:chat-desuscribir', (id) => client.chatDesuscribir(id))
-  on<[string]>('estacion:chat-detener', (id) => client.chatDetener(id))
-  on<[string, string | null]>('estacion:chat-renombrar', (id, name) => client.chatRenombrar(id, name))
+  on<[string]>('estacion:intentos-vistos', (encargo) => client.attemptSeen(encargo))
   return () => {
     const current = bindings.get(rendererId)
     if (current?.window === window) bindings.delete(rendererId)

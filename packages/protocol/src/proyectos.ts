@@ -73,6 +73,10 @@ export interface ProyectoConfig {
   bucles: BucleConfig[]
   /** Ausente = ninguna. */
   rutinas?: RutinaConfig[]
+  /** Con qué se comprueban los intentos de un encargo. Ausente = lo que verifique su primer bucle. */
+  verificar?: string
+  /** Corre una vez en la copia de cada intento, antes del agente: `npm ci`. */
+  preparar?: string
   /** Se añade al `arranque` global; `false` lo apaga en este proyecto. */
   arranque?: string | false
 }
@@ -201,6 +205,30 @@ export function modoBucle(agente: AgenteConfig): string[] | null {
   // `grok -p` no lee stdin: exige el encargo como argumento, a la vista de `ps`. Desde un archivo es el mismo modo.
   if (agente.integracion === 'grok') return ['--prompt-file', '/dev/stdin']
   return null
+}
+
+/** Lo que vale para un bucle que no lo diga, y para los intentos. */
+export const LIMITES_DE_BUCLE = { vueltas: 5, minutosAgente: 45, minutosVerificar: 15 }
+
+/**
+ * Con quién se intenta un encargo en ese proyecto: los agentes de sus procesos y bucles que
+ * corren sin interacción. Claude, Codex, y otro solo si el usuario dijo cómo (`bucle`).
+ */
+export function agentesDeIntentos(proyecto: ProyectoConfig, agentes: readonly AgenteConfig[]): AgenteConfig[] {
+  const suyos = [...proyecto.procesos, ...proyecto.bucles].map(({ agente }) => agente)
+  const pueden = agentes.filter(({ integracion, bucle }) => bucle !== null || /^(?:claude|codex)$/.test(integracion))
+  return pueden.filter(({ id }) => suyos.includes(id))
+}
+
+/** Con qué se comprueba un intento. Sin nada que lo compruebe, una vuelta y sin veredicto. */
+export function verificacionDeIntentos({ verificar, bucles }: ProyectoConfig): typeof LIMITES_DE_BUCLE & {
+  verificar: string | null
+} {
+  if (verificar !== undefined) return { verificar, ...LIMITES_DE_BUCLE }
+  const [bucle] = bucles
+  if (bucle === undefined) return { ...LIMITES_DE_BUCLE, verificar: null, vueltas: 1 }
+  const { vueltas, minutosAgente, minutosVerificar } = bucle
+  return { verificar: bucle.verificar, vueltas, minutosAgente, minutosVerificar }
 }
 
 /**
@@ -377,6 +405,8 @@ const proyectoSchema = z
     bucles: z.array(bucleSchema).max(MAX_BUCLES).refine(sinRepetidos),
     rutinas: z.array(rutinaSchema).max(MAX_RUTINAS).refine(sinRepetidos).optional(),
     arranque: z.union([arranqueSchema, z.literal(false)]).optional(),
+    verificar: comandoSchema.optional(),
+    preparar: comandoSchema.optional(),
   })
   .strict()
 
@@ -465,7 +495,8 @@ function leerProceso(entrada: Registro, agentes: readonly AgenteConfig[]): Lectu
 }
 
 function leerBucle(entrada: Registro, agentes: readonly AgenteConfig[]): Lectura<BucleConfig> {
-  const { id, nombre, agente, encargo, verificar, vueltas = 5, minutosAgente = 45, minutosVerificar = 15 } = entrada
+  const { id, nombre, agente, encargo, verificar } = entrada
+  const { vueltas, minutosAgente, minutosVerificar } = { ...LIMITES_DE_BUCLE, ...entrada }
   const completo = { id, nombre, agente, encargo, verificar, vueltas, minutosAgente, minutosVerificar }
   const lectura = validar(bucleSchema, completo)
   if ('motivo' in lectura) return lectura
@@ -507,7 +538,7 @@ export function fusionarProyectos(
     MAX_PROYECTOS,
     avisar,
     ({ id, nombre, carpeta }) => validar(proyectoSchema, { id, nombre, carpeta, procesos: [], bucles: [] }),
-    (proyecto, { procesos, bucles, rutinas, arranque }) => {
+    (proyecto, { procesos, bucles, rutinas, arranque, ...entrada }) => {
       // Un control bidireccional en el nombre cambiaría cómo se lee el aviso.
       const dentroDe = `${proyecto.nombre.replace(/\p{Cf}/gu, '')}, `
       if (arranque === false) proyecto.arranque = false
@@ -516,6 +547,13 @@ export function fusionarProyectos(
         const leido = arranqueSchema.safeParse(arranque)
         if (leido.success) proyecto.arranque = leido.data
         else avisar(`${dentroDe}«arranque» no es válido.`)
+      }
+      for (const campo of ['verificar', 'preparar'] as const) {
+        const valor = entrada[campo] ?? undefined
+        if (valor === undefined) continue
+        const leido = comandoSchema.safeParse(valor)
+        if (leido.success) proyecto[campo] = leido.data
+        else avisar(`${dentroDe}«${campo}» no es válido.`)
       }
       const deProcesos = { dentroDe, varios: 'procesos', uno: 'proceso' }
       proyecto.procesos = fusionarLista(procesos, deProcesos, MAX_PROCESOS, avisar, (entrada) =>

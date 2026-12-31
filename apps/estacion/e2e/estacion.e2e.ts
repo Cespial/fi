@@ -8,12 +8,10 @@ test('terminal al arrancar → zsh real → navegación confinada → cierre lim
   const { electronApp, page } = estacion
 
   try {
-    await test.step('arranca en una terminal con el foco puesto, sin barra lateral ni rastro del chat', async () => {
+    await test.step('arranca en una terminal con el foco puesto, sin barra lateral', async () => {
       await expect(page.locator('.terminal-host')).toBeVisible()
       await expect(page.locator('.xterm-helper-textarea')).toBeFocused()
       await expect(page.locator('.lista').nth(0).locator('.sesion')).toHaveCount(1)
-      await expect(page.getByLabel('Nuevo chat de agente')).toHaveCount(0)
-      await expect(page.locator('.nuevo-chat, .lista-chats')).toHaveCount(0)
 
       await expect(page.locator('.sidebar')).toHaveAttribute('inert', '')
       await expect(page.locator('.sidebar')).toHaveAttribute('aria-hidden', 'true')

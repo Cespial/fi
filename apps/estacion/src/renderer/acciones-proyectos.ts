@@ -6,6 +6,7 @@ import {
   type ProcesoConfig,
   type ProyectoConfig,
 } from '../shared/config-tipos.js'
+import { comandoDeAgente } from './agentes.js'
 import { arranqueDeProceso, cabeArranque } from './arranque.js'
 import { textoDeAtencion } from './atencion-store.js'
 import { shortenPath } from './display-name.js'
@@ -54,7 +55,10 @@ interface TerminalNueva {
  * Abrir o enfocar los procesos y bucles de la configuración. Uno que terminó se
  * abre en una terminal nueva: en la suya pudo cambiar la carpeta, o seguir algo vivo.
  */
-export function accionesDeProyectos(ctx: ContextoProyectos): PropsProyectos {
+export function accionesDeProyectos(ctx: ContextoProyectos): PropsProyectos & {
+  /** Abre ese agente en la carpeta del proyecto con el encargo ya enviado, si hay; `false` = no se pudo, y no se abrió nada. */
+  encargar: (proyecto: ProyectoConfig, agente: AgenteConfig, encargo: string) => Promise<boolean>
+} {
   const { proyectos, agentes, sesiones, home, estados } = ctx
   const atencionDe = (id: string) => estados?.find((estado) => estado.id === id) ?? null
   // En el prompt con su línea sin enviar no ha terminado: aún no empieza.
@@ -105,24 +109,35 @@ export function accionesDeProyectos(ctx: ContextoProyectos): PropsProyectos {
     proyecto: ProyectoConfig,
     terminales: Array<Omit<TerminalNueva, 'cwd'>>,
     destino: Destino = 'foco',
-  ): Promise<void> => {
-    if (!ctx.conectado) return
+  ): Promise<boolean> => {
+    if (!ctx.conectado) return false
     esperarTerminal()
     const cwd = expandirCarpeta(proyecto.carpeta, home)
     const existentes = await window.estacion.carpetasQueExisten([cwd]).catch((): string[] => [])
     if (!existentes.includes(cwd)) {
       noHabraTerminal()
       ctx.avisar('Proyectos', `La carpeta ${textoVisible(shortenPath(cwd, home), 120)} no existe.`)
-      return
+      return false
     }
     for (const { command, arranque } of await conArranquePosible(proyecto, terminales)) {
       ctx.crear({ cwd, command, ...(arranque !== undefined && { arranque }) }, destino)
     }
+    return true
   }
 
   return {
     proyectos,
     home,
+    encargar: async (proyecto, agente, encargo) => {
+      esperarTerminal()
+      const command = comandoDeAgente(agente, null)
+      if (encargo === '') return crear(proyecto, [{ command }])
+      if (cabeArranque(encargo) && (await window.estacion.admiteArranque().catch(() => false))) {
+        return crear(proyecto, [{ command, arranque: encargo }])
+      }
+      noHabraTerminal()
+      return false
+    },
     puedeIniciarBucles: estados !== null,
     estadoDeProceso: (proyecto, proceso) => estadoDe(sesionDe(proyecto, proceso)),
     estadoDeBucle: (proyecto, bucle) => estadoDe(sesionDelBucle(proyecto, bucle)),

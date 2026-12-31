@@ -19,6 +19,7 @@ import { createStation, session, SESSION_A, SESSION_B, SESSION_C } from './helpe
 
 const AVISO = 'fi se actualizó · ⌘K, terminar la actualización'
 const PENDIENTE = 'actualización pendiente'
+const SIN_VUELTA = { terminales: 0, conLinea: 0 }
 const COMANDO = 'Terminar la actualización…'
 
 let station: ReturnType<typeof createStation>
@@ -95,7 +96,9 @@ describe('actualización a medias', () => {
     await abrir(sesiones)
     fireEvent.click((await enPaleta())!)
     const dialogo = screen.getByRole('dialog', { name: 'Terminar la actualización' })
-    expect(dialogo).toHaveTextContent('Se cerrarán 2 terminales, 1 terminal que ya terminó y 1 proceso en marcha.')
+    expect(dialogo).toHaveTextContent(
+      'Se cerrarán 2 terminales, 1 terminal que ya terminó y 1 proceso en marcha. Vuelven en su carpeta, sin el historial en pantalla; 1 con su línea escrita, sin ejecutar.',
+    )
     expect(dialogo).toHaveFocus()
     fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }))
     expect(screen.queryByRole('dialog', { name: 'Terminar la actualización' })).toBeNull()
@@ -131,6 +134,29 @@ describe('actualización a medias', () => {
     expect(await enPaleta()).toBeNull()
   })
 
+  it('un agente a mitad de turno se ve antes de confirmar', async () => {
+    station.api.actualizacionPendiente.mockResolvedValue(true)
+    await abrir([session(SESSION_A, { name: 'Gobia' }), session(SESSION_B)])
+    await emitir('atencion', [
+      atencion({ id: SESSION_A, state: 'busy', source: 'hook' }),
+      atencion({ id: SESSION_B, state: 'busy', source: 'mark' }),
+    ])
+    fireEvent.click((await enPaleta())!)
+    expect(screen.getByText('«Gobia» está trabajando y se cortará.').tagName).toBe('STRONG')
+  })
+
+  it('si mientras se lee el error fi se recupera sola, la confirmación se quita', async () => {
+    station.api.actualizacionPendiente.mockResolvedValue(true)
+    station.api.terminarActualizacion.mockRejectedValue(new Error('No arrancó.'))
+    await abrir([session(SESSION_A)])
+    fireEvent.click((await enPaleta())!)
+    await act(async () => void fireEvent.click(screen.getByRole('button', { name: 'Cerrar y terminar' })))
+    station.api.actualizacionPendiente.mockResolvedValue(false)
+    await emitir('status', 'disconnected')
+    await emitir('status', 'connected')
+    expect(screen.queryByRole('dialog', { name: 'Terminar la actualización' })).toBeNull()
+  })
+
   it('si no se pudo, lo explica y deja reintentar', async () => {
     station.api.actualizacionPendiente.mockResolvedValue(true)
     station.api.terminarActualizacion.mockRejectedValue(new Error('No terminó a tiempo.'))
@@ -143,19 +169,43 @@ describe('actualización a medias', () => {
 })
 
 it.each([
-  [0, 0, 0, 0, 'No hay nada abierto que cerrar.'],
-  [0, 2, 0, 0, 'Se cerrarán 2 terminales que ya terminaron.'],
-  [1, 0, 0, 0, 'Se cerrará 1 terminal.'],
-  [3, 0, 2, 1, 'Se cerrarán 3 terminales, 2 procesos en marcha y 1 chat que está trabajando.'],
-  [17, 0, 0, 0, 'Solo se reabren 16.'],
-])(
-  'la confirmación cuenta %i terminales, %i terminadas, %i procesos y %i chats',
-  (terminales, terminadas, procesos, chats, texto) => {
-    const nada = { pending: false, error: null, onConfirm: vi.fn(), onClose: vi.fn() }
-    render(<TerminarActualizacionDialog {...nada} {...{ terminales, terminadas, procesos, chats }} />)
-    expect(screen.getByRole('dialog')).toHaveTextContent(texto)
-  },
-)
+  [0, 0, 0, 'No hay nada abierto que cerrar.'],
+  [0, 2, 0, 'Se cerrarán 2 terminales que ya terminaron.'],
+  [1, 0, 0, 'Se cerrará 1 terminal.'],
+  [3, 1, 2, 'Se cerrarán 3 terminales, 1 terminal que ya terminó y 2 procesos en marcha.'],
+])('la confirmación cuenta %i terminales, %i terminadas y %i procesos', (terminales, terminadas, procesos, texto) => {
+  const nada = { pending: false, error: null, onConfirm: vi.fn(), onClose: vi.fn() }
+  render(
+    <TerminarActualizacionDialog
+      {...nada}
+      {...{ terminales, terminadas, procesos, vuelta: SIN_VUELTA }}
+      trabajando={[]}
+    />,
+  )
+  expect(screen.getByRole('dialog')).toHaveTextContent(texto)
+})
+
+it.each([
+  [1, 1, 0, 'Vuelve en su carpeta, sin el historial en pantalla.'],
+  [1, 1, 1, 'Vuelve en su carpeta, sin el historial en pantalla; con su línea escrita, sin ejecutar.'],
+  [3, 3, 1, 'Vuelven en su carpeta, sin el historial en pantalla; 1 con su línea escrita, sin ejecutar.'],
+  [17, 16, 0, 'Vuelven 16, en su carpeta, sin el historial en pantalla.'],
+  [1, 0, 0, 'No se reabren.'],
+])('de %i terminales vuelven %i, %i con su línea', (terminales, vuelven, conLinea, texto) => {
+  const nada = { pending: false, error: null, onConfirm: vi.fn(), onClose: vi.fn() }
+  const vuelta = { terminales: vuelven, conLinea }
+  render(
+    <TerminarActualizacionDialog
+      {...nada}
+      {...{ terminales, vuelta }}
+      terminadas={0}
+      procesos={0}
+      trabajando={['a', 'b']}
+    />,
+  )
+  expect(screen.getByRole('dialog')).toHaveTextContent('2 agentes están trabajando y se cortarán. Se cerrar')
+  expect(screen.getByRole('dialog')).toHaveTextContent(texto)
+})
 
 describe('hayAlgoCorriendo', () => {
   const shell = session(SESSION_A)

@@ -125,17 +125,15 @@ describe('daemon-launcher empaquetado', () => {
       value: '/Applications/fi.app/Contents/Resources',
     })
     delete process.env.ESTACION_DAEMON_ENTRY
-    delete process.env.ESTACION_CODEX_EXECUTABLE
   })
 
   afterEach(() => {
     vi.unstubAllEnvs()
     delete process.env.ESTACION_DAEMON_ENTRY
-    delete process.env.ESTACION_CODEX_EXECUTABLE
   })
 
   test('pasa solo el entorno permitido y fija rutas controladas por el host', () => {
-    const environment = daemonEnvironment('/private/data', '/private/codex', {
+    const environment = daemonEnvironment('/private/data', {
       HOME: '/Users/test',
       PATH: '/usr/bin:/bin',
       LC_CTYPE: 'UTF-8',
@@ -153,23 +151,6 @@ describe('daemon-launcher empaquetado', () => {
       ELECTRON_RUN_AS_NODE: '1',
       FI_VERSION: paquete.version,
       ESTACION_USER_DATA_DIR: '/private/data',
-      ESTACION_CODEX_EXECUTABLE: '/private/codex',
-      ESTACION_CLAUDE_HELPER_ENTRY: '/Applications/fi.app/Contents/Resources/daemon/claude-helper.mjs',
-    })
-
-    expect(
-      daemonEnvironment(
-        '/private/data',
-        '/private/codex',
-        {},
-        {
-          chatDir: '/Users/test/.termd/chats',
-          socketPath: '/Users/test/.termd/daemon.sock',
-        },
-      ),
-    ).toMatchObject({
-      ESTACION_LEGACY_CHAT_DIR: '/Users/test/.termd/chats',
-      ESTACION_LEGACY_SOCKET_PATH: '/Users/test/.termd/daemon.sock',
     })
   })
 
@@ -184,19 +165,14 @@ describe('daemon-launcher empaquetado', () => {
     expect(mocks.spawn).not.toHaveBeenCalled()
   })
 
-  test('ignora overrides empaquetados y arranca daemon y Codex desde Resources', async () => {
+  test('ignora overrides empaquetados y arranca el daemon desde Resources', async () => {
     process.env.ESTACION_DAEMON_ENTRY = '/tmp/evil.mjs'
-    process.env.ESTACION_CODEX_EXECUTABLE = '/tmp/evil-codex'
     mocks.isSocketLive.mockResolvedValueOnce(false).mockResolvedValueOnce(true)
 
     await expect(ensureDaemon()).resolves.toBe('/private/user-data/daemon-v3.sock')
 
     const daemon = '/Applications/fi.app/Contents/Resources/daemon/termd.mjs'
-    const codex =
-      '/Applications/fi.app/Contents/Resources/daemon/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex'
-    expect(mocks.access).toHaveBeenCalledTimes(2)
-    expect(mocks.access).toHaveBeenCalledWith(daemon)
-    expect(mocks.access).toHaveBeenCalledWith('/Applications/fi.app/Contents/Resources/daemon/claude-helper.mjs')
+    expect(mocks.access).toHaveBeenCalledExactlyOnceWith(daemon)
     expect(mocks.spawn).toHaveBeenCalledWith(
       process.execPath,
       [daemon],
@@ -206,10 +182,7 @@ describe('daemon-launcher empaquetado', () => {
         env: expect.objectContaining({
           ELECTRON_RUN_AS_NODE: '1',
           ESTACION_USER_DATA_DIR: '/private/user-data',
-          ESTACION_CODEX_EXECUTABLE: codex,
           ESTACION_DAEMON_BUILD: expect.stringMatching(/^[0-9a-f]{64}$/),
-          ESTACION_LEGACY_CHAT_DIR: '/Users/test/.termd/chats',
-          ESTACION_LEGACY_SOCKET_PATH: '/Users/test/.termd/daemon.sock',
         }),
       }),
     )
@@ -286,7 +259,7 @@ describe('daemon-launcher empaquetado', () => {
   })
 
   test('rechaza una ruta real distinta y un descriptor de log sustituido', async () => {
-    mocks.realpath.mockImplementationOnce(async (path: string) => path).mockResolvedValueOnce('/private/otro-user-data')
+    mocks.realpath.mockResolvedValueOnce('/private/otro-user-data')
     await expect(ensureDaemon()).rejects.toThrow(/userData no coincide con su ruta real/)
 
     mocks.realpath.mockImplementation(async (path: string) => path)
@@ -305,15 +278,12 @@ describe('daemon-launcher empaquetado', () => {
     mocks.app.isPackaged = false
     process.env.NODE_ENV = 'test'
     process.env.ESTACION_DAEMON_ENTRY = './fixtures/daemon.mjs'
-    process.env.ESTACION_CODEX_EXECUTABLE = './fixtures/codex'
     mocks.isSocketLive.mockResolvedValueOnce(false).mockResolvedValueOnce(true)
 
     await ensureDaemon()
 
     const daemon = expect.stringMatching(/fixtures\/daemon\.mjs$/)
-    expect(mocks.access).toHaveBeenCalledTimes(2)
-    expect(mocks.access).toHaveBeenCalledWith(daemon)
-    expect(mocks.access).toHaveBeenCalledWith(expect.stringMatching(/packages\/daemon\/dist\/claude-helper\.mjs$/))
+    expect(mocks.access).toHaveBeenCalledExactlyOnceWith(daemon)
     expect(mocks.spawn).toHaveBeenCalledWith(
       process.execPath,
       [daemon],
@@ -329,23 +299,6 @@ describe('daemon-launcher empaquetado', () => {
     expect(mocks.isSocketLive).toHaveBeenNthCalledWith(2, '/private/user-data/daemon-v2.sock')
     expect(mocks.spawn).not.toHaveBeenCalled()
   })
-
-  test('un Codex ausente no impide arrancar el daemon compartido', async () => {
-    const missingCodex = new Error('missing codex') as NodeJS.ErrnoException
-    missingCodex.code = 'ENOENT'
-    const daemon = '/Applications/fi.app/Contents/Resources/daemon/termd.mjs'
-    const helper = '/Applications/fi.app/Contents/Resources/daemon/claude-helper.mjs'
-    mocks.access.mockImplementation(async (path: string) => {
-      if (path !== daemon && path !== helper) throw missingCodex
-    })
-    mocks.isSocketLive.mockResolvedValueOnce(false).mockResolvedValueOnce(true)
-
-    await expect(ensureDaemon()).resolves.toBe('/private/user-data/daemon-v3.sock')
-    expect(mocks.access).toHaveBeenCalledTimes(2)
-    expect(mocks.access).toHaveBeenCalledWith(daemon)
-    expect(mocks.access).toHaveBeenCalledWith(helper)
-    expect(mocks.spawn).toHaveBeenCalledTimes(1)
-  })
 })
 
 describe('relevo del daemon de otro build', () => {
@@ -356,6 +309,7 @@ describe('relevo del daemon de otro build', () => {
       .ESTACION_DAEMON_BUILD!
 
   beforeEach(() => {
+    mocks.readdir.mockResolvedValue([])
     vi.clearAllMocks()
     mocks.app.isPackaged = true
     mocks.app.getPath.mockImplementation((name: string) =>
@@ -479,6 +433,30 @@ describe('relevo del daemon de otro build', () => {
     })
     await expect(ensureDaemon()).resolves.toBe(SOCKET)
     expect(mocks.spawn).toHaveBeenCalledTimes(2)
+  })
+
+  test('si el nuevo muere al nacer lo lanza una vez más; si vuelve a morir, lo dice sin tecnicismos ni esperar', async () => {
+    mocks.isSocketLive.mockReset().mockResolvedValue(false)
+    let muertes = 1
+    mocks.child.once.mockImplementation((evento: string, avisar: (codigo: null, senal: string) => void) => {
+      if (evento !== 'exit') return
+      if (mocks.spawn.mock.calls.length <= muertes) avisar(null, 'SIGKILL')
+      else mocks.isSocketLive.mockResolvedValue(true)
+    })
+    await expect(ensureDaemon()).resolves.toBe(SOCKET)
+    expect(mocks.spawn).toHaveBeenCalledTimes(2)
+
+    mocks.isSocketLive.mockResolvedValue(false)
+    mocks.spawn.mockClear()
+    muertes = 2
+    await expect(terminarActualizacion()).rejects.toThrow(/^No arrancó el proceso de las terminales\. .*reintenta\.$/)
+    expect(mocks.spawn).toHaveBeenCalledTimes(2)
+    // ↵ reintentar
+    mocks.readDaemonBuild.mockResolvedValue(buildLanzado())
+    mocks.spawn.mockClear()
+    muertes = 0
+    await expect(terminarActualizacion()).resolves.toBeUndefined()
+    expect(mocks.spawn).toHaveBeenCalledOnce()
   })
 
   test('en la carpeta de Estación, tras cerrarlo se vuelve a abrir la app para migrar los datos', async () => {

@@ -1,7 +1,7 @@
 # Ruta
 
 fi no compite en el motor de terminal: lo toma prestado. Invierte en lo que las demás no hacen —sesiones que
-arrancan informadas, saber qué agente te necesita, feedback loops— y mide su calidad con baterías ajenas.
+arrancan informadas, atender a muchos agentes desde un solo lugar, feedback loops— y mide su calidad con baterías ajenas.
 
 ## Hecho
 
@@ -9,8 +9,12 @@ arrancan informadas, saber qué agente te necesita, feedback loops— y mide su 
   [Program Status Protocol](https://mitchellh.com/writing/program-status-osc7501), también dentro de `ssh`.
 - Claude, Codex, Grok, Gemini o cualquier CLI, por configuración.
 - `fi-bucle`: construir, verificar, corregir.
-- Dictado en el propio Mac: mantener una tecla, hablar y soltar. Escribe; nunca envía.
-- Rutinas de solo lectura, con una bandeja para lo que espera una decisión.
+- Dictado en el propio Mac: mantener una tecla, hablar y soltar. También hacia otro agente, con un `↵` de por medio.
+- Rutinas de solo lectura.
+- La mesa: todos los agentes, su última respuesta y un campo para contestarles.
+- Intentos en paralelo: cada agente en su copia, medidos con las mismas pruebas.
+- Retomar por contenido cualquier conversación de Claude o Codex.
+- Añadir proyectos sin editar un archivo.
 
 ## Sigue
 

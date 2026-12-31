@@ -13,6 +13,11 @@ export function enUnaLinea(texto: string, maximo: number): string {
   return linea.length <= maximo ? linea : `${linea.slice(0, maximo - 1)}…`
 }
 
+/** Texto de un modelo o de otro programa en una línea: sin controles ni caracteres de formato, que cambian lo que se lee. */
+export function fraseSegura(texto: string, maximo: number): string {
+  return enUnaLinea(texto.replace(/[\p{Cf}\p{Zl}\p{Zp}]/gu, ' '), maximo)
+}
+
 export function duracion(ms: number): string {
   const segundos = Math.round(ms / 1_000)
   if (segundos < 60) return `${segundos} s`

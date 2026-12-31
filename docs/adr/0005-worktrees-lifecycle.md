@@ -1,6 +1,11 @@
 # ADR-0005: worktrees y lifecycle
 
-Estado: aceptado.
+Estado: retirada en parte.
+
+> **Retirada el 30-dic-2026.** fi ya no tiene chat propio: los agentes corren con su CLI en una terminal, con sus
+> permisos. Ya no hay threads, inspección ni diff en la interfaz, y los worktrees que crearon los
+> chats siguen en el disco. `worktree-manager.ts` ya no existe: «Intentos en paralelo» usa clones aislados
+> (`2026-12-30-fi-intentos-design.md`), porque un worktree comparte la configuración y los hooks del repositorio del usuario. Sigue vigente el ciclo de vida del daemon, sin turnos.
 
 Estado de implementación: parcial. La inspección previa, consentimiento tracked
 ligado a revisión, creación, binding, diff solo lectura, validación y rollback

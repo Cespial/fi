@@ -1,15 +1,3 @@
-.estado-vacio {
-  position: absolute;
-  inset: 0;
-  display: grid;
-  place-content: center;
-  text-align: center;
-  color: var(--tenue);
-}
-.estado-vacio p {
-  margin: var(--e-1) 0;
-}
-
 /* --- Sin terminales --- */
 /* Donde empezaría a escribir la terminal. */
 .vacio-fi {
@@ -166,6 +154,11 @@
   margin: 0;
   overflow-wrap: anywhere;
 }
+/* Lo que hay que ver antes de aceptar. */
+.franja-detalle strong {
+  color: var(--texto);
+  font-weight: inherit;
+}
 /* Un dictado largo no empuja la pista fuera de la vista. */
 #confirmacion-detalle {
   max-height: calc(10 * var(--l-11));
@@ -255,7 +248,8 @@
   color: var(--tenue);
   font-weight: var(--peso-normal);
   text-overflow: ellipsis;
-  white-space: nowrap;
+  /* La comparación de intentos alinea sus columnas con espacios. */
+  white-space: pre;
 }
 .paleta-item-estado {
   flex: none;
@@ -305,6 +299,93 @@
   margin: 0;
   overflow-wrap: anywhere;
 }
+/* --- Mesa: la misma franja, con lo último de la elegida entre el campo y las filas --- */
+.mesa .franja-campo {
+  height: auto;
+  padding-bottom: calc(var(--media-fila) + 1px);
+}
+.mesa .franja-campo textarea {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  max-height: calc(5 * var(--l-11));
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--texto);
+  font: inherit;
+  field-sizing: content;
+  resize: none;
+}
+.mesa .franja-campo textarea::placeholder {
+  color: var(--tenue);
+  opacity: 1;
+}
+/* Hay más renglones de los que caben: la suya se ve sin pasar por encima. */
+.mesa .franja-campo textarea::-webkit-scrollbar {
+  width: 2px;
+}
+.mesa .franja-campo textarea::-webkit-scrollbar-thumb {
+  background-color: var(--borde-fuerte);
+}
+/* Un emoji trae su color: aquí, como en la terminal, en gris. */
+:root:not([data-color='true']) :is(.mesa-vistazo, .paleta-lista) {
+  filter: url('#fi-gris');
+}
+
+/* Texto de otro programa: plano, sin que un renglón largo cambie el alto. */
+.mesa-vistazo {
+  flex: none;
+  min-height: var(--l-11);
+}
+.mesa-vistazo[data-entero] {
+  flex: 0 1 auto;
+  overflow-y: auto;
+}
+.mesa-vistazo[data-entero] > div {
+  min-height: var(--l-11);
+  overflow: visible;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.mesa-vistazo:has(+ .paleta-vacia) {
+  display: none;
+}
+.mesa-vistazo > div {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+  unicode-bidi: isolate;
+}
+.mesa .paleta-lista {
+  /* Lo que cede es el vistazo, que se puede recorrer. */
+  flex: none;
+  margin-top: var(--media-fila);
+  padding-top: var(--media-fila);
+  border-top: 1px solid var(--borde-fuerte);
+}
+.mesa .paleta-item-titulo {
+  flex: 0 1 var(--ancho-titulo);
+  min-width: 0;
+  max-width: none;
+}
+.mesa .paleta-item-detalle {
+  flex: 0 1 var(--ancho-detalle);
+}
+.mesa .paleta-item-detalle[data-necesita] {
+  color: var(--texto);
+}
+.mesa-aviso {
+  flex: none;
+  color: var(--texto);
+}
+.mesa-aviso:not(:empty)::after {
+  content: '·';
+  margin: 0 1ch;
+  color: var(--tenue);
+}
+
 /* Una fila en blanco entre lo que se lee y la pista. */
 .paleta > .franja-pie {
   margin-top: var(--l-11);
@@ -342,133 +423,6 @@
   white-space: nowrap;
 }
 
-/* --- Diálogos --- */
-.dialogo-diff {
-  border: 1px solid var(--borde);
-  background: var(--fondo);
-  color: var(--texto);
-  user-select: text;
-}
-.dialogo-diff::backdrop {
-  background: var(--velo);
-}
-.dialogo-diff[open] {
-  animation: dialogo-entra var(--dur-3) var(--curva-salida);
-}
-.dialogo-diff[open]::backdrop {
-  animation: velo-entra var(--dur-3) var(--curva-salida);
-}
-@keyframes dialogo-entra {
-  from {
-    opacity: 0;
-    transform: scale(0.98);
-  }
-}
-@keyframes velo-entra {
-  from {
-    opacity: 0;
-  }
-}
-/* Reciben el foco por código para el lector de pantalla; no son controles. */
-.dialogo-diff:focus-visible,
-.dialogo-diff [tabindex='-1']:focus-visible {
-  outline: none;
-}
-.dialogo-diff h2 {
-  margin: 0;
-  font-size: var(--t-11);
-  font-weight: var(--peso-fuerte);
-  line-height: var(--l-11);
-}
-
-.dialogo-diff {
-  width: min(880px, calc(100vw - 48px));
-  max-width: none;
-  max-height: calc(100vh - 48px);
-  padding: 0;
-  overflow: auto;
-}
-.dialogo-diff > header {
-  position: sticky;
-  top: 0;
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--e-4);
-  padding: var(--e-4) var(--e-5);
-  border-bottom: 1px solid var(--borde);
-  background: var(--fondo);
-}
-.dialogo-diff > header p {
-  margin: var(--e-1) 0 0;
-  color: var(--tenue);
-  font-size: var(--t-11);
-  line-height: var(--l-11);
-}
-.dialogo-diff-acciones {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: var(--e-2);
-}
-.dialogo-diff-cuerpo {
-  display: grid;
-  gap: var(--e-4);
-  padding: var(--e-4) var(--e-5) var(--e-5);
-}
-.dialogo-diff-cuerpo p {
-  margin: 0;
-}
-.dialogo-diff-frescura {
-  color: var(--tenue);
-  font-size: var(--t-11);
-  line-height: var(--l-11);
-}
-.dialogo-diff dl {
-  display: grid;
-  gap: var(--e-1);
-  margin: 0;
-  font-size: var(--t-11);
-  line-height: var(--l-11);
-}
-.dialogo-diff dl > div {
-  display: grid;
-  grid-template-columns: 48px minmax(0, 1fr);
-  gap: var(--e-3);
-}
-.dialogo-diff dt {
-  color: var(--tenue);
-}
-.dialogo-diff dd {
-  margin: 0;
-  font-family: var(--fuente-mono);
-  overflow-wrap: anywhere;
-}
-.dialogo-diff-patch {
-  max-height: min(48vh, 520px);
-  margin: 0;
-  padding: var(--e-3);
-  overflow: auto;
-  border: 1px solid var(--borde);
-  background: var(--fondo);
-  font-size: var(--t-11);
-  line-height: var(--l-11);
-  white-space: pre;
-}
-.dialogo-diff-error {
-  display: grid;
-  justify-items: start;
-  gap: var(--e-3);
-  padding-left: var(--e-3);
-  border-left: 2px solid var(--texto);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  /* El bloque global de base.css no alcanza a `::backdrop`. */
-  .dialogo-diff[open]::backdrop {
-    animation: none;
-  }
-}
 @media (max-width: 640px) {
   /* La barra lateral se superpone: el panel ocupa toda la ventana. */
   .franja,

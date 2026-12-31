@@ -60,7 +60,14 @@ test('escribe hooks y script con permisos cerrados y sin restos', async () => {
   expect(await modo(join(dir, 'senales'))).toBe(0o700)
   expect(await modo(join(dir, 'senales', 'fi-senal'))).toBe(0o755)
   expect(await modo(join(dir, 'senales', 'claude-settings.json'))).toBe(0o600)
-  expect((await readdir(join(dir, 'senales'))).sort()).toEqual(['claude-settings.json', 'fi-senal'])
+  expect((await readdir(join(dir, 'senales'))).sort()).toEqual([
+    'claude-settings-claro.json',
+    'claude-settings.json',
+    'fi-senal',
+  ])
+  const tema = async (archivo: string) =>
+    (JSON.parse(await readFile(join(dir, 'senales', archivo), 'utf8')) as { theme: string }).theme
+  expect([await tema('claude-settings.json'), await tema('claude-settings-claro.json')]).toEqual(['dark', 'light'])
 
   const eventos = [...(await comandos())].map(([hook, comando]) => [hook, comando.split(' ').at(-1)])
   expect(Object.fromEntries(eventos)).toEqual({

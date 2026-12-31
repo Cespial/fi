@@ -14,23 +14,6 @@ export interface PropsRutinas {
   onCorrer: (vista: RutinaVista, huella: string) => void
 }
 
-/** Lo que el modo `bandeja` necesita: ya en orden. */
-export interface PropsBandeja {
-  pendientes: readonly Pendiente[]
-  ahora: number
-}
-
-export interface Pendiente {
-  id: string
-  titulo: string
-  detalle: string
-  /** ms epoch; `null` = no se sabe. */
-  cuando: number | null
-  abrir: () => void
-  /** Darlo por visto sin abrirlo; ausente = no se quita así. */
-  descartar?: () => void
-}
-
 type Resultado = NonNullable<RutinaVista['ultima']>['resultado']
 const RESULTADOS: Record<Resultado, string> = {
   nada: 'nada',
@@ -108,16 +91,4 @@ export function datosDeRutina(vista: RutinaVista, home: string): Dato[] {
     // Al final: puede ser largo, y lo de arriba tiene que verse sin desplazarse.
     { nombre: 'Encargo', valor: encargo, suyo: true, entero: true },
   ]
-}
-
-export function filasDeBandeja({ pendientes, ahora }: PropsBandeja): Fila[] {
-  return pendientes.map(({ id, titulo, detalle, cuando, abrir, descartar }) => ({
-    id,
-    titulo: textoVisible(titulo, 130),
-    detalle: textoVisible(detalle, 200),
-    estado: cuando === null ? undefined : hace(cuando, ahora),
-    conCmd: false,
-    ejecutar: abrir,
-    descartar,
-  }))
 }

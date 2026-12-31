@@ -50,7 +50,7 @@ let fijar: (d: Disposicion) => void
 let actual: Disposicion
 const alCambiar = vi.fn()
 
-function Banco({ inicial, montadas, oculto = false }: { inicial: Disposicion; montadas: string[]; oculto?: boolean }) {
+function Banco({ inicial, montadas }: { inicial: Disposicion; montadas: string[] }) {
   const [disposicion, setDisposicion] = useState(inicial)
   fijar = setDisposicion
   actual = disposicion
@@ -59,7 +59,6 @@ function Banco({ inicial, montadas, oculto = false }: { inicial: Disposicion; mo
       {...FIJAS}
       disposicion={disposicion}
       montadas={montadas}
-      oculto={oculto}
       onCambiar={(d) => {
         alCambiar(d)
         setDisposicion(d)
@@ -128,13 +127,6 @@ describe('PanelesView', () => {
     expect(screen.getByTestId('C').dataset).toMatchObject({ visible: 'false', foco: 'false' })
     expect(caja('A')).not.toHaveClass('panel-sin-foco')
     expect(caja('B')).toHaveClass('panel-sin-foco')
-  })
-
-  it('con un chat delante conserva el árbol sin nada visible ni con foco', () => {
-    render(<Banco inicial={dos} montadas={['A', 'B']} oculto />)
-    expect(document.querySelector<HTMLElement>('.paneles')!.hidden).toBe(true)
-    expect(document.querySelectorAll('[data-visible="true"], [data-foco="true"]')).toHaveLength(0)
-    expect(montajes.bajas).toEqual([])
   })
 
   it('sin hojas no tapa el lienzo', () => {

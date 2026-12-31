@@ -1,4 +1,3 @@
-import { chmod, lstat, mkdir, realpath } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -8,18 +7,12 @@ import {
   socketPath,
   writeDaemonBuild,
 } from '@estacion/protocol'
-import { AgentHost } from './agent-runtime.js'
-import { ChatManager } from './chat-manager.js'
-import { ChatStore } from './chat-store.js'
-import { ClaudeRuntime } from './claude-runtime.js'
-import { defaultClaudeHelperEntry } from './claude-helper-client.js'
-import { CodexRuntime } from './codex-runtime.js'
+import { Intentos } from './intentos/intentos.js'
 import { IpcServer } from './ipc-server.js'
 import { redactSensitiveText } from './redaction.js'
 import { Rutinas } from './rutinas/rutinas.js'
 import { iniciarSenalizacion, type Senalizacion } from './senal-server.js'
 import { SessionManager } from './session-manager.js'
-import { WorktreeManager } from './worktree-manager.js'
 import { zshIntegrationEnv } from './zsh-integration.js'
 
 const IDLE_TIMEOUT_MS = 30 * 60 * 1_000
@@ -36,26 +29,17 @@ interface DaemonInstanceLockLike {
 
 export interface DaemonResources {
   readonly manager: Pick<SessionManager, 'disposeAll' | 'hasLiveSessions'>
-  readonly chats: Pick<ChatManager, 'disposeAll' | 'hasActiveTurns'>
-  readonly agentHost: Pick<AgentHost, 'dispose'>
   readonly server: Pick<IpcServer, 'listen' | 'close' | 'hasClients'>
   readonly senales?: Pick<Senalizacion, 'close'>
   readonly rutinas?: Pick<Rutinas, 'iniciar' | 'cerrar' | 'corriendo' | 'hayActivas'>
+  readonly intentos?: Pick<Intentos, 'iniciar' | 'cerrar'>
 }
 
 export interface DaemonConfiguration {
   readonly path: string
   readonly home: string
   readonly dataDir: string
-  readonly claudeConfigSource: string
-  readonly claudeManagedConfig: string
-  readonly claudeSecureStorageConfig: string
-  readonly claudeHelperEntry: string
-  readonly managedAgentTemp: string
-  readonly codexHome: string
-  readonly codexExecutable: string
   readonly shell: string
-  readonly agentEnvironment: Record<string, string>
 }
 
 export interface DaemonProcessHandlers {
@@ -71,12 +55,10 @@ export interface DaemonDependencies {
   readonly socketPath: () => string
   readonly acquireLock: (path: string) => Promise<DaemonInstanceLockLike>
   readonly isSocketLive: (path: string) => Promise<boolean>
-  readonly preparePrivateDirectory: (path: string) => Promise<string>
   readonly prepareZshEnvironment: (shell: string, dataDir: string) => Promise<Record<string, string> | null>
   readonly createResources: (
     configuration: DaemonConfiguration,
     zshEnvironment: Record<string, string>,
-    onFatal: (error: Error) => void,
   ) => DaemonResources | Promise<DaemonResources>
   readonly setUmask: (mask: number) => void
   readonly now: () => number
@@ -107,110 +89,41 @@ export interface BootstrapDaemonOptions {
   readonly timings?: Partial<DaemonTimings>
 }
 
-export async function preparePrivateDirectory(path: string): Promise<string> {
-  await mkdir(path, { recursive: true, mode: 0o700 })
-  const stat = await lstat(path)
-  const uid = process.getuid?.()
-  if (!stat.isDirectory() || stat.isSymbolicLink() || (uid !== undefined && stat.uid !== uid)) {
-    throw new Error(`directorio privado de runtime inseguro: ${path}`)
-  }
-  await chmod(path, 0o700)
-  const canonical = await realpath(path)
-  if (canonical !== path) throw new Error(`directorio privado de runtime no canónico: ${path}`)
-  return canonical
-}
-
 export function resolveDaemonConfiguration(
   environment: NodeJS.ProcessEnv,
   home: string,
   path: string,
 ): DaemonConfiguration {
-  const dataDir = environment.ESTACION_USER_DATA_DIR ?? join(home, '.termd')
-  const claudeConfigSource = environment.CLAUDE_CONFIG_DIR ?? join(home, '.claude')
-  const claudeManagedConfig = join(dataDir, 'runtimes', 'claude')
-  const managedAgentTemp = join(dataDir, 'runtimes', 'tmp')
-  const secureStorageConfig =
-    environment.CLAUDE_SECURESTORAGE_CONFIG_DIR ??
-    (environment.CLAUDE_CONFIG_DIR === undefined ? '' : claudeConfigSource)
-  const agentEnvironment: Record<string, string> = {
-    ESTACION_AGENT_CLAUDE_CONFIG_DIR: claudeManagedConfig,
-    ESTACION_AGENT_TMPDIR: managedAgentTemp,
-    ESTACION_AGENT_CLAUDE_SECURESTORAGE_CONFIG_DIR: secureStorageConfig,
-  }
-  for (const name of [
-    'ANTHROPIC_API_KEY',
-    'ANTHROPIC_AUTH_TOKEN',
-    'ANTHROPIC_BASE_URL',
-    'OPENAI_API_KEY',
-    'OPENAI_BASE_URL',
-  ] as const) {
-    const value = environment[name]
-    if (value !== undefined) agentEnvironment[`ESTACION_AGENT_${name}`] = value
-  }
   return {
     path,
     home,
-    dataDir,
-    claudeConfigSource,
-    claudeManagedConfig,
-    claudeSecureStorageConfig: secureStorageConfig,
-    claudeHelperEntry: environment.ESTACION_CLAUDE_HELPER_ENTRY ?? defaultClaudeHelperEntry(),
-    managedAgentTemp,
-    codexHome: environment.CODEX_HOME ?? join(home, '.codex'),
-    codexExecutable: environment.ESTACION_CODEX_EXECUTABLE ?? 'codex',
+    dataDir: environment.ESTACION_USER_DATA_DIR ?? join(home, '.termd'),
     shell: environment.SHELL ?? '/bin/zsh',
-    agentEnvironment,
   }
 }
 
 async function createProductionResources(
   configuration: DaemonConfiguration,
   zshEnvironment: Record<string, string>,
-  onFatal: (error: Error) => void,
 ): Promise<DaemonResources> {
   // Un proceso que sobrevivió al daemon anterior puede llamar antes de que haya sesiones.
   let sesiones: SessionManager | undefined = undefined
   const senales = await iniciarSenalizacion(configuration.dataDir, configuration.path, (id) => sesiones?.get(id))
   const manager = new SessionManager({ ...zshEnvironment, ...senales.entorno })
   sesiones = manager
-  const agentHost = new AgentHost()
-  let chats: ChatManager | undefined
-  try {
-    agentHost.register(
-      new ClaudeRuntime({
-        managedConfigDir: configuration.claudeManagedConfig,
-        authSourceConfigDir: configuration.claudeConfigSource,
-        secureStorageConfigDir: configuration.claudeSecureStorageConfig,
-        helperEntry: configuration.claudeHelperEntry,
-      }),
-    )
-    agentHost.register(
-      new CodexRuntime(configuration.codexExecutable, {
-        path: join(configuration.dataDir, 'runtimes', 'codex'),
-        authSourceHome: configuration.codexHome,
-      }),
-    )
-    chats = new ChatManager(
-      new ChatStore(join(configuration.dataDir, 'chats')),
-      agentHost,
-      configuration.agentEnvironment,
-      new WorktreeManager(join(configuration.dataDir, 'worktrees')),
-      onFatal,
-    )
-    const rutinas = new Rutinas({
-      home: configuration.home,
-      carpetaDeDatos: configuration.dataDir,
-      entorno: process.env,
-      avisarFallo: (mensaje) => console.error(redactSensitiveText(mensaje)),
-    })
-    return { manager, agentHost, chats, senales, rutinas, server: new IpcServer(manager, chats, {}, rutinas) }
-  } catch (error) {
-    await senales.close()
-    manager.disposeAll()
-    await chats?.disposeAll()
-    await agentHost.dispose()
-    throw error
-  }
+  const rutinas = new Rutinas({
+    home: configuration.home,
+    carpetaDeDatos: configuration.dataDir,
+    entorno: process.env,
+    avisarFallo: (mensaje) => console.error(redactSensitiveText(mensaje)),
+  })
+  const intentos = new Intentos({
+    home: configuration.home,
+    carpetaDeDatos: configuration.dataDir,
+    terminales: manager,
+    avisarFallo: (mensaje) => console.error(redactSensitiveText(mensaje)),
+  })
+  return { manager, senales, rutinas, intentos, server: new IpcServer(manager, {}, rutinas, intentos) }
 }
 
 function installProductionProcessHandlers(handlers: DaemonProcessHandlers): () => void {
@@ -232,7 +145,6 @@ const productionDependencies: DaemonDependencies = {
   socketPath,
   acquireLock: acquireDaemonInstanceLock,
   isSocketLive,
-  preparePrivateDirectory,
   prepareZshEnvironment: zshIntegrationEnv,
   createResources: createProductionResources,
   setUmask: (mask) => {
@@ -258,9 +170,8 @@ async function disposeFailedStart(resources: DaemonResources, lock: DaemonInstan
     () => resources.server.close(),
     () => resources.senales?.close(),
     () => resources.rutinas?.cerrar(),
+    () => resources.intentos?.cerrar(),
     () => resources.manager.disposeAll(),
-    () => resources.chats.disposeAll(),
-    () => resources.agentHost.dispose(),
     () => lock.release(),
   ]
   for (const operation of operations) {
@@ -310,15 +221,9 @@ export async function bootstrapDaemon(options: BootstrapDaemonOptions = {}): Pro
 
   const configuration = resolveDaemonConfiguration(dependencies.environment, dependencies.home, path)
   let resources: DaemonResources | undefined
-  let controller: DaemonController | undefined = undefined
-  const pendingFatalErrors: Error[] = []
   try {
     const zshEnvironment = (await dependencies.prepareZshEnvironment(configuration.shell, configuration.dataDir)) ?? {}
-    await dependencies.preparePrivateDirectory(configuration.managedAgentTemp)
-    resources = await dependencies.createResources(configuration, zshEnvironment, (error) => {
-      if (controller) controller.fatal('unhandledRejection', error)
-      else pendingFatalErrors.push(error)
-    })
+    resources = await dependencies.createResources(configuration, zshEnvironment)
     const build = dependencies.environment.ESTACION_DAEMON_BUILD
     if (build !== undefined) {
       // Antes de escuchar: quien vea el socket vivo ya puede leer de qué build es.
@@ -365,9 +270,8 @@ export async function bootstrapDaemon(options: BootstrapDaemonOptions = {}): Pro
         { name: 'ipc-server', run: () => resources.server.close() },
         { name: 'senales', run: () => resources.senales?.close() },
         { name: 'rutinas', run: () => resources.rutinas?.cerrar() },
+        { name: 'intentos', run: () => resources.intentos?.cerrar() },
         { name: 'pty-sessions', run: () => resources.manager.disposeAll() },
-        { name: 'chats', run: () => resources.chats.disposeAll() },
-        { name: 'agent-runtimes', run: () => resources.agentHost.dispose() },
         { name: 'instance-lock', run: () => lock.release() },
       ]
       for (const operation of operations) {
@@ -393,12 +297,10 @@ export async function bootstrapDaemon(options: BootstrapDaemonOptions = {}): Pro
     void shutdown(1)
   }
 
-  controller = { path, shutdown, fatal }
   const idleTimer = dependencies.setInterval(() => {
     const busy =
       resources.server.hasClients() ||
       resources.manager.hasLiveSessions() ||
-      resources.chats.hasActiveTurns() ||
       resources.rutinas?.corriendo ||
       resources.rutinas?.hayActivas()
     if (busy) {
@@ -425,9 +327,9 @@ export async function bootstrapDaemon(options: BootstrapDaemonOptions = {}): Pro
 
   // Con el bloqueo de instancia y el socket: dos daemons nunca planifican a la vez.
   resources.rutinas?.iniciar()
+  resources.intentos?.iniciar()
   dependencies.log(`termd escuchando en ${path}`)
-  for (const error of pendingFatalErrors) fatal('unhandledRejection', error)
-  return controller
+  return { path, shutdown, fatal }
 }
 
 // `termd.mjs` conserva su semántica de entrypoint al ejecutarse o importarse

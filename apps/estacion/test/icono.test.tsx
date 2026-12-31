@@ -11,19 +11,13 @@ afterEach(cleanup)
 
 describe('Icono', () => {
   it('es decorativo, de trazo fino y hereda el color', () => {
-    const svg = render(<Icono nombre="terminal" />).container.querySelector('svg')
+    const svg = render(<Icono nombre="panel-lateral" />).container.querySelector('svg')
     expect(svg).toHaveAttribute('aria-hidden', 'true')
     expect(svg).toHaveAttribute('focusable', 'false')
     expect(svg).toHaveAttribute('stroke', 'currentColor')
     expect(svg).toHaveAttribute('stroke-width', '1.5')
     expect(svg).toHaveAttribute('width', '16')
     expect(svg).toHaveClass('fi-icono')
-  })
-
-  it('admite el tamaño de meta y clases extra', () => {
-    const svg = render(<Icono nombre="cerrar" tam={12} className="otra" />).container.querySelector('svg')
-    expect(svg).toHaveAttribute('height', '12')
-    expect(svg).toHaveClass('fi-icono', 'otra')
   })
 
   it('es el único punto de entrada a lucide-react', () => {

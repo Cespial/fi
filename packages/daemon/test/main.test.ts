@@ -1,11 +1,10 @@
-import { lstat, mkdtemp, realpath, symlink } from 'node:fs/promises'
+import { lstat, mkdtemp, realpath } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DaemonInstanceLockedError, readDaemonBuild } from '@estacion/protocol'
-import { afterEach, describe, expect, test, vi } from 'vitest'
+import { afterEach, expect, test, vi } from 'vitest'
 import {
   bootstrapDaemon,
-  preparePrivateDirectory,
   resolveDaemonConfiguration,
   type DaemonConfiguration,
   type DaemonDependencies,
@@ -28,7 +27,6 @@ function harness() {
   const lost = deferred<Error>()
   let now = 1_000
   let handlers: DaemonProcessHandlers | undefined
-  let runtimeFatal: ((error: Error) => void) | undefined
 
   const listen = vi.fn(async () => {
     events.push('listen')
@@ -41,18 +39,9 @@ function harness() {
     events.push('manager.dispose')
   })
   const hasLiveSessions = vi.fn(() => false)
-  const disposeChats = vi.fn(async () => {
-    events.push('chats.dispose')
-  })
-  const hasActiveTurns = vi.fn(() => false)
-  const disposeRuntimes = vi.fn(async () => {
-    events.push('agentHost.dispose')
-  })
   const resources: DaemonResources = {
     server: { listen, close, hasClients },
     manager: { disposeAll: disposeSessions, hasLiveSessions },
-    chats: { disposeAll: disposeChats, hasActiveTurns },
-    agentHost: { dispose: disposeRuntimes },
   }
   const releaseLock = vi.fn(async () => {
     events.push('lock.release')
@@ -60,27 +49,17 @@ function harness() {
   const exit = vi.fn<(code: number) => void>()
   const removeHandlers = vi.fn()
   const createResources = vi.fn(
-    (_configuration: DaemonConfiguration, _zshEnvironment: Record<string, string>, onFatal: (error: Error) => void) => {
-      runtimeFatal = onFatal
-      return resources
-    },
+    (_configuration: DaemonConfiguration, _zshEnvironment: Record<string, string>) => resources,
   )
   const dependencies: Partial<DaemonDependencies> = {
     environment: {
       ESTACION_USER_DATA_DIR: '/private/estacion',
-      CLAUDE_CONFIG_DIR: '/private/claude',
-      CLAUDE_SECURESTORAGE_CONFIG_DIR: '/private/keychain',
-      CODEX_HOME: '/private/codex-home',
-      ESTACION_CODEX_EXECUTABLE: '/private/bin/codex',
       SHELL: '/bin/custom-zsh',
-      ANTHROPIC_API_KEY: 'anthropic-secret',
-      OPENAI_BASE_URL: 'https://models.example.test',
     },
     home: '/private/home',
     socketPath: () => '/private/estacion/daemon-v3.sock',
     acquireLock: async () => ({ lost: lost.promise, release: releaseLock }),
     isSocketLive: async () => false,
-    preparePrivateDirectory: vi.fn(async (path: string) => path),
     prepareZshEnvironment: vi.fn(async () => ({ ZDOTDIR: '/private/zdot' })),
     createResources,
     setUmask: vi.fn(),
@@ -104,16 +83,12 @@ function harness() {
     close,
     hasClients,
     hasLiveSessions,
-    hasActiveTurns,
     disposeSessions,
-    disposeChats,
-    disposeRuntimes,
     releaseLock,
     exit,
     removeHandlers,
     createResources,
     getHandlers: () => handlers,
-    getRuntimeFatal: () => runtimeFatal,
     setNow: (value: number) => {
       now = value
     },
@@ -125,70 +100,19 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-describe('configuración privada', () => {
-  test('separa rutas nativas, rutas gestionadas y secretos reenviados explícitamente', () => {
-    const configuration = resolveDaemonConfiguration(
-      {
-        ESTACION_USER_DATA_DIR: '/data',
-        CLAUDE_CONFIG_DIR: '/auth/claude',
-        CLAUDE_SECURESTORAGE_CONFIG_DIR: '/auth/keychain',
-        CODEX_HOME: '/auth/codex',
-        ESTACION_CODEX_EXECUTABLE: '/runtime/codex',
-        SHELL: '/bin/zsh-custom',
-        ANTHROPIC_AUTH_TOKEN: 'claude-token',
-        OPENAI_API_KEY: 'openai-token',
-      },
-      '/home/test',
-      '/data/daemon-v3.sock',
-    )
-
-    expect(configuration).toMatchObject({
-      path: '/data/daemon-v3.sock',
-      home: '/home/test',
-      dataDir: '/data',
-      claudeConfigSource: '/auth/claude',
-      claudeManagedConfig: '/data/runtimes/claude',
-      managedAgentTemp: '/data/runtimes/tmp',
-      codexHome: '/auth/codex',
-      codexExecutable: '/runtime/codex',
-      shell: '/bin/zsh-custom',
-    })
-    expect(configuration.agentEnvironment).toEqual({
-      ESTACION_AGENT_CLAUDE_CONFIG_DIR: '/data/runtimes/claude',
-      ESTACION_AGENT_TMPDIR: '/data/runtimes/tmp',
-      ESTACION_AGENT_CLAUDE_SECURESTORAGE_CONFIG_DIR: '/auth/keychain',
-      ESTACION_AGENT_ANTHROPIC_AUTH_TOKEN: 'claude-token',
-      ESTACION_AGENT_OPENAI_API_KEY: 'openai-token',
-    })
-
-    expect(resolveDaemonConfiguration({}, '/home/test', '/socket')).toMatchObject({
-      home: '/home/test',
-      dataDir: '/home/test/.termd',
-      claudeConfigSource: '/home/test/.claude',
-      codexHome: '/home/test/.codex',
-      codexExecutable: 'codex',
-      shell: '/bin/zsh',
-      agentEnvironment: { ESTACION_AGENT_CLAUDE_SECURESTORAGE_CONFIG_DIR: '' },
-    })
-    expect(
-      resolveDaemonConfiguration({ CLAUDE_CONFIG_DIR: '/native/claude' }, '/home/test', '/socket')
-        .claudeSecureStorageConfig,
-    ).toBe('/native/claude')
+test('la configuración sale del entorno, con los valores habituales por defecto', () => {
+  const entorno = { ESTACION_USER_DATA_DIR: '/data', SHELL: '/bin/zsh-custom', ANTHROPIC_AUTH_TOKEN: 'x' }
+  expect(resolveDaemonConfiguration(entorno, '/home/test', '/data/daemon-v3.sock')).toEqual({
+    path: '/data/daemon-v3.sock',
+    home: '/home/test',
+    dataDir: '/data',
+    shell: '/bin/zsh-custom',
   })
-
-  test('crea el directorio de runtime 0700 y rechaza un enlace simbólico', async () => {
-    const root = await realpath(await mkdtemp(join(tmpdir(), 'estacion-main-private-')))
-    const directory = join(root, 'runtime')
-    await expect(preparePrivateDirectory(directory)).resolves.toBe(directory)
-    expect((await lstat(directory)).mode & 0o777).toBe(0o700)
-
-    const link = join(root, 'runtime-link')
-    await symlink(directory, link)
-    await expect(preparePrivateDirectory(link)).rejects.toThrow('inseguro')
-
-    const parentLink = join(root, 'parent-link')
-    await symlink(root, parentLink)
-    await expect(preparePrivateDirectory(join(parentLink, 'nested'))).rejects.toThrow('no canónico')
+  expect(resolveDaemonConfiguration({}, '/home/test', '/socket')).toEqual({
+    path: '/socket',
+    home: '/home/test',
+    dataDir: '/home/test/.termd',
+    shell: '/bin/zsh',
   })
 })
 
@@ -200,17 +124,8 @@ test('arranca, instala handlers y cierra una sola vez en orden aunque se eleve e
   expect(state.dependencies.setUmask).toHaveBeenCalledWith(0o077)
   expect(state.listen).toHaveBeenCalledWith('/private/estacion/daemon-v3.sock')
   expect(state.createResources).toHaveBeenCalledWith(
-    expect.objectContaining({
-      claudeManagedConfig: '/private/estacion/runtimes/claude',
-      codexHome: '/private/codex-home',
-      codexExecutable: '/private/bin/codex',
-      agentEnvironment: expect.objectContaining({
-        ESTACION_AGENT_ANTHROPIC_API_KEY: 'anthropic-secret',
-        ESTACION_AGENT_OPENAI_BASE_URL: 'https://models.example.test',
-      }),
-    }),
+    expect.objectContaining({ dataDir: '/private/estacion', shell: '/bin/custom-zsh' }),
     { ZDOTDIR: '/private/zdot' },
-    expect.any(Function),
   )
   expect(state.logs).toEqual(['termd escuchando en /private/estacion/daemon-v3.sock'])
 
@@ -219,24 +134,17 @@ test('arranca, instala handlers y cierra una sola vez en orden aunque se eleve e
   expect(second).toBe(first)
   await first
 
-  expect(state.events).toEqual([
-    'listen',
-    'server.close',
-    'manager.dispose',
-    'chats.dispose',
-    'agentHost.dispose',
-    'lock.release',
-  ])
+  expect(state.events).toEqual(['listen', 'server.close', 'manager.dispose', 'lock.release'])
   expect(state.exit).toHaveBeenCalledTimes(1)
   expect(state.exit).toHaveBeenCalledWith(1)
   expect(state.removeHandlers).toHaveBeenCalledOnce()
 })
 
-test('un fatal del runtime se redacta y reutiliza el cierre idempotente', async () => {
+test('un fatal se redacta y reutiliza el cierre idempotente', async () => {
   vi.useFakeTimers()
   const state = harness()
   const controller = await bootstrapDaemon({ dependencies: state.dependencies })
-  state.getRuntimeFatal()!(new Error('api_key=supersecreto'))
+  controller!.fatal('unhandledRejection', new Error('api_key=supersecreto'))
   state.getHandlers()!.uncaughtException(new Error('segundo fatal'))
   state.getHandlers()!.unhandledRejection('fatal como string')
   await controller!.shutdown()
@@ -303,12 +211,13 @@ test('un error de cleanup no impide liberar los demás recursos', async () => {
   vi.useFakeTimers()
   const state = harness()
   state.close.mockRejectedValueOnce(new Error('api_key=secreto-en-close'))
-  state.disposeChats.mockRejectedValueOnce('falló chat')
+  state.disposeSessions.mockImplementationOnce(() => {
+    throw 'falló una terminal'
+  })
   const controller = await bootstrapDaemon({ dependencies: state.dependencies })
   await controller!.shutdown(0)
 
   expect(state.disposeSessions).toHaveBeenCalledOnce()
-  expect(state.disposeRuntimes).toHaveBeenCalledOnce()
   expect(state.releaseLock).toHaveBeenCalledOnce()
   expect(state.exit).toHaveBeenCalledWith(1)
   expect(state.errors).toHaveLength(2)
@@ -334,10 +243,6 @@ test('el timeout de inactividad ignora actividad y cierra al quedar realmente oc
   state.setNow(1_030)
   await vi.advanceTimersByTimeAsync(10)
   state.hasLiveSessions.mockReturnValue(false)
-  state.hasActiveTurns.mockReturnValue(true)
-  state.setNow(1_040)
-  await vi.advanceTimersByTimeAsync(10)
-  state.hasActiveTurns.mockReturnValue(false)
   state.setNow(1_060)
   await vi.advanceTimersByTimeAsync(10)
   expect(state.exit).not.toHaveBeenCalled()
@@ -409,26 +314,18 @@ test('un listen fallido drena recursos y conserva el error original', async () =
   await expect(bootstrapDaemon({ dependencies: state.dependencies })).rejects.toThrow('listen falló')
 
   expect(state.disposeSessions).toHaveBeenCalledOnce()
-  expect(state.disposeChats).toHaveBeenCalledOnce()
-  expect(state.disposeRuntimes).toHaveBeenCalledOnce()
   expect(state.releaseLock).toHaveBeenCalledOnce()
   expect(state.exit).not.toHaveBeenCalled()
 })
 
-test('drena un fatal emitido durante la construcción y tolera zsh sin integración', async () => {
+test('tolera zsh sin integración', async () => {
   vi.useFakeTimers()
   const state = harness()
-  state.createResources.mockImplementationOnce((_configuration, zshEnvironment, onFatal) => {
-    expect(zshEnvironment).toEqual({})
-    onFatal(new Error('fatal durante construcción'))
-    return state.resources
-  })
   const controller = await bootstrapDaemon({
     dependencies: { ...state.dependencies, prepareZshEnvironment: async () => null },
   })
+  expect(state.createResources).toHaveBeenCalledWith(expect.anything(), {})
   await controller!.shutdown()
-  expect(state.errors.at(-1)).toContain('fatal durante construcción')
-  expect(state.exit).toHaveBeenCalledWith(1)
 })
 
 test('un fallo antes de crear recursos libera el lock', async () => {
@@ -437,12 +334,12 @@ test('un fallo antes de crear recursos libera el lock', async () => {
     bootstrapDaemon({
       dependencies: {
         ...state.dependencies,
-        preparePrivateDirectory: async () => {
-          throw new Error('directorio inseguro')
+        prepareZshEnvironment: async () => {
+          throw new Error('disco lleno')
         },
       },
     }),
-  ).rejects.toThrow('directorio inseguro')
+  ).rejects.toThrow('disco lleno')
   expect(state.releaseLock).toHaveBeenCalledOnce()
   expect(state.createResources).not.toHaveBeenCalled()
 })

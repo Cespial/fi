@@ -654,6 +654,44 @@ describe('TerminalView: lifecycle y frontera PTY', () => {
     })
   })
 
+  it('una terminal que deja de verse suelta su lienzo pasado un rato, y lo recupera al volver', () => {
+    vi.useFakeTimers()
+    try {
+      const vista = (visible: boolean) => (
+        <TerminalView sessionId={SESSION_ID} visible={visible} fontSize={13} fontFamily="Menlo" copiarAlSeleccionar />
+      )
+      const { rerender } = render(vista(true))
+      const lienzos = terminalMocks.FakeWebglAddon.instances
+      const antes = lienzos.length
+      const primero = lienzos.at(-1)!
+      // Ir y volver no lo rehace.
+      rerender(vista(false))
+      act(() => void vi.advanceTimersByTime(10_000))
+      rerender(vista(true))
+      act(() => void vi.advanceTimersByTime(60_000))
+      expect(primero.dispose).not.toHaveBeenCalled()
+      expect(lienzos).toHaveLength(antes)
+
+      // Quitar el canvas no libera su memoria gráfica: hay que perder el contexto.
+      const canvas = document.createElement('canvas')
+      const loseContext = vi.fn()
+      Object.assign(canvas, { getContext: () => ({ getExtension: () => ({ loseContext }) }) })
+      const element = document.body.appendChild(document.createElement('div'))
+      element.append(canvas)
+      Object.assign(terminalMocks.FakeTerminal.instances.at(-1)!, { element })
+      primero.dispose.mockImplementation(() => canvas.remove())
+      rerender(vista(false))
+      act(() => void vi.advanceTimersByTime(31_000))
+      expect(primero.dispose).toHaveBeenCalledOnce()
+      expect(loseContext).toHaveBeenCalledOnce()
+      element.remove()
+      rerender(vista(true))
+      expect(lienzos).toHaveLength(antes + 1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('al reconectar solo se reengancha si el daemon que contesta tiene esa terminal', () => {
     render(<TerminalView sessionId={SESSION_ID} visible fontSize={13} fontFamily="Menlo" copiarAlSeleccionar />)
     expect(station.api.attach).toHaveBeenCalledOnce()

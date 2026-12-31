@@ -1,6 +1,6 @@
 import {
-  expandirCarpeta,
   MAX_BYTES_ARRANQUE,
+  textoDeArranque,
   type AgenteConfig,
   type ProcesoConfig,
   type ProyectoConfig,
@@ -26,12 +26,7 @@ export function arranqueDeProceso(
 ): string | null {
   const agente = agentes.find(({ id }) => id === proceso.agente)
   if (agente === undefined || agente.integracion === 'ninguna' || continuaOtra(agente)) return null
-  if (proyecto.arranque === false) return null
-  const partes = [global, proyecto.arranque].filter((parte) => typeof parte === 'string')
-  if (partes.length === 0) return null
-  const valores = { proyecto: proyecto.id, carpeta: expandirCarpeta(proyecto.carpeta, home) }
-  // De una pasada: lo sustituido no se vuelve a leer.
-  return partes.join('\n\n').replace(/\{(proyecto|carpeta)\}/g, (_, cual: keyof typeof valores) => valores[cual])
+  return textoDeArranque(global, proyecto, home)
 }
 
 export function cabeArranque(arranque: string): boolean {

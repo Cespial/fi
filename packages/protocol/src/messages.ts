@@ -1,7 +1,14 @@
 import { z } from 'zod'
 import { MAX_SESSION_ATTENTION_ITEMS, sessionAttentionSchema } from './atencion.js'
-import { chatHistoryPageSchema, chatInfoSchema, durableChatEventSchema, ephemeralChatEventSchema } from './chat.js'
 import { MAX_BYTES_ARRANQUE, MAX_RUTINAS_EN_TOTAL } from './proyectos.js'
+import {
+  encargarSchema,
+  encargoVistaSchema,
+  intentoIdSchema,
+  intentoVistaSchema,
+  MAX_ENCARGOS_GUARDADOS,
+  planSchema,
+} from './intentos.js'
 import {
   entradaIdSchema,
   entradaSchema,
@@ -10,14 +17,9 @@ import {
   rutinaIdSchema,
   rutinaVistaSchema,
 } from './rutinas.js'
-import { executionProfileSchema, runtimeDescriptorSchema, runtimeProbeSchema } from './runtime.js'
-import { trackedChangesConsentSchema, worktreeDiffReviewSchema, worktreeSourceInspectionSchema } from './worktree.js'
+import { rechazoSchema, respuestaSchema, vistazoSchema } from './mesa.js'
 import {
   MAX_CONTROL_BODY_LENGTH,
-  MAX_CHAT_LIST_PAGE_ITEMS,
-  MAX_CHAT_LIST_TOTAL_ITEMS,
-  MAX_LEGACY_QUARANTINE_BYTES,
-  MAX_LEGACY_QUARANTINE_RECORDS,
   MAX_SESSION_LIST_PAGE_ITEMS,
   MAX_SESSION_LIST_TOTAL_ITEMS,
   MAX_SESSION_METADATA_LENGTH,
@@ -25,7 +27,6 @@ import {
   MAX_PTY_SNAPSHOT_CHUNKS,
   MAX_PTY_COLUMNS,
   MAX_PTY_ROWS,
-  MAX_TRANSCRIPT_PAGE_EVENTS,
   PROTOCOL_MAJOR,
   PROTOCOL_MINOR,
   SESSION_ID_LENGTH,
@@ -36,24 +37,12 @@ const sessionIdSchema = z
   .length(SESSION_ID_LENGTH)
   .regex(/^[0-9a-f]+$/)
 const requestIdSchema = z.string().min(1).max(128)
-export const subscriptionIdSchema = z
-  .string()
-  .min(1)
-  .max(128)
-  .regex(/^[A-Za-z0-9][A-Za-z0-9._:-]*$/)
-export type SubscriptionId = z.infer<typeof subscriptionIdSchema>
 export const installationTokenSchema = z.string().regex(/^[0-9a-f]{64}$/)
 const pathSchema = z.string().min(1).max(MAX_SESSION_METADATA_LENGTH)
 const textSchema = z.string().max(256 * 1024)
 const snapshotSchema = z.string().max(MAX_CONTROL_BODY_LENGTH - 1024)
 const columnSchema = z.number().int().min(1).max(MAX_PTY_COLUMNS)
 const rowSchema = z.number().int().min(1).max(MAX_PTY_ROWS)
-const runtimeIdSchema = z
-  .string()
-  .min(1)
-  .max(64)
-  .regex(/^[a-z0-9][a-z0-9-]*$/)
-
 export const sessionInfoSchema = z
   .object({
     id: sessionIdSchema,
@@ -69,34 +58,18 @@ export const sessionInfoSchema = z
   .strict()
 export type SessionInfo = z.infer<typeof sessionInfoSchema>
 
-export const legacyOrphanQuarantineSummarySchema = z
-  .object({
-    orphanRecords: z.number().int().nonnegative().max(MAX_LEGACY_QUARANTINE_RECORDS),
-    orphanBytes: z.number().int().nonnegative().max(MAX_LEGACY_QUARANTINE_BYTES),
-  })
-  .strict()
-export type LegacyOrphanQuarantineSummary = z.infer<typeof legacyOrphanQuarantineSummarySchema>
-const legacyOrphanQuarantineSummaryResultSchema = legacyOrphanQuarantineSummarySchema.extend({
-  type: z.literal('legacy-quarantine-summary'),
-})
-
 export const protocolCapabilitySchema = z.enum([
   'request-response',
+  // Sin uso desde 3.14: un cliente anterior no conecta si el daemon no la negocia.
   'sequenced-chat-replay',
   'binary-pty',
-  'agent-runtimes',
-  'managed-worktrees',
   'chunked-pty-snapshot',
-  'ephemeral-chat-deltas',
-  'paged-chat-list',
   'paged-session-list',
-  'chat-subscriptions',
-  'backward-chat-pagination',
-  'managed-worktree-review',
   'authoritative-ui-commands',
-  'legacy-quarantine-maintenance',
   'session-attention',
   'routines',
+  'attempts',
+  'desk',
 ])
 export type ProtocolCapability = z.infer<typeof protocolCapabilitySchema>
 const offeredCapabilitySchema = z
@@ -193,95 +166,26 @@ const clientCommandSchemas = [
     })
     .strict(),
   z.object({ t: z.literal('inbox-seen'), id: entradaIdSchema }).strict(),
+  /** Las últimas líneas de una terminal, sin engancharse. Exige `desk`, como la siguiente. */
+  z.object({ t: z.literal('peek'), id: sessionIdSchema }).strict(),
+  /** Escribe a un agente y lo envía, si su atención sigue siendo la que se veía. Nunca a uno que te necesita. */
+  respuestaSchema.extend({ t: z.literal('reply'), id: sessionIdSchema }),
+  /** Lo que se haría con un encargo en ese proyecto. Exige `attempts`, como las cuatro siguientes. */
+  z.object({ t: z.literal('attempt-plan'), proyecto: rutinaIdSchema }).strict(),
+  encargarSchema,
+  /** Guarda en su rama lo que haya en su carpeta y lo vuelve a contar. */
+  z.object({ t: z.literal('attempt-review'), id: intentoIdSchema }).strict(),
+  /** Borra su copia, si `marca` sigue siendo la de lo último que se vio; `null` = se sabe que no se pudo medir. */
+  z
+    .object({
+      t: z.literal('attempt-discard'),
+      id: intentoIdSchema,
+      marca: intentoVistaSchema.shape.marca,
+    })
+    .strict(),
+  z.object({ t: z.literal('attempt-seen'), encargo: intentoIdSchema }).strict(),
+  /** Lo manda un cliente anterior a 3.14, que espera un `chats`. */
   z.object({ t: z.literal('chat-list') }).strict(),
-  z.object({ t: z.literal('legacy-quarantine-summary') }).strict(),
-  z.object({ t: z.literal('legacy-quarantine-purge') }).strict(),
-  z.object({ t: z.literal('runtime-list') }).strict(),
-  z
-    .object({
-      t: z.literal('runtime-probe'),
-      runtimeId: runtimeIdSchema.optional(),
-      // Ausente conserva la semántica de peers 3.1: managed-safe.
-      profile: executionProfileSchema.optional(),
-    })
-    .strict(),
-  z
-    .object({
-      t: z.literal('chat-create'),
-      cwd: pathSchema,
-      prompt: textSchema,
-      runtimeId: runtimeIdSchema,
-      profile: executionProfileSchema,
-      trackedChangesConsent: trackedChangesConsentSchema.optional(),
-    })
-    .strict()
-    .refine((value) => value.trackedChangesConsent === undefined || value.profile === 'managed-safe', {
-      message: 'trackedChangesConsent solo es válido con managed-safe',
-      path: ['trackedChangesConsent'],
-    }),
-  z.object({ t: z.literal('worktree-source-inspect'), cwd: pathSchema }).strict(),
-  z.object({ t: z.literal('worktree-source-init'), cwd: pathSchema }).strict(),
-  z.object({ t: z.literal('worktree-diff'), id: sessionIdSchema }).strict(),
-  z.object({ t: z.literal('chat-input'), id: sessionIdSchema, texto: textSchema }).strict(),
-  z
-    .object({
-      t: z.literal('chat-abrir'),
-      id: sessionIdSchema,
-      afterSeq: z.number().int().nonnegative().optional(),
-      limit: z.number().int().min(1).max(MAX_TRANSCRIPT_PAGE_EVENTS).optional(),
-    })
-    .strict(),
-  z
-    .object({
-      t: z.literal('chat-subscribe'),
-      id: sessionIdSchema,
-      subscriptionId: subscriptionIdSchema,
-      afterSeq: z.number().int().nonnegative().optional(),
-      replay: z
-        .object({ kind: z.literal('tail') })
-        .strict()
-        .optional(),
-      limit: z.number().int().min(1).max(MAX_TRANSCRIPT_PAGE_EVENTS).optional(),
-    })
-    .strict()
-    .refine((value) => value.replay?.kind !== 'tail' || value.afterSeq === undefined, {
-      message: 'tail y afterSeq son mutuamente excluyentes',
-    }),
-  z
-    .object({
-      t: z.literal('chat-history-before'),
-      id: sessionIdSchema,
-      beforeSeq: z.number().int().positive(),
-      limit: z.number().int().min(1).max(MAX_TRANSCRIPT_PAGE_EVENTS).optional(),
-    })
-    .strict(),
-  z
-    .object({
-      t: z.literal('chat-unsubscribe'),
-      id: sessionIdSchema,
-      subscriptionId: subscriptionIdSchema,
-    })
-    .strict(),
-  z
-    .object({
-      t: z.literal('chat-aprobar'),
-      id: sessionIdSchema,
-      aprobacionId: requestIdSchema,
-      permitir: z.boolean(),
-      razon: textSchema.nullable(),
-    })
-    .strict(),
-  z
-    .object({
-      t: z.literal('chat-responder'),
-      id: sessionIdSchema,
-      preguntaId: requestIdSchema,
-      respuesta: textSchema,
-    })
-    .strict(),
-  z.object({ t: z.literal('chat-detener'), id: sessionIdSchema }).strict(),
-  z.object({ t: z.literal('chat-renombrar'), id: sessionIdSchema, name: z.string().max(4_096).nullable() }).strict(),
-  z.object({ t: z.literal('chat-borrar'), id: sessionIdSchema }).strict(),
 ] as const
 
 export const clientCommandSchema = z.discriminatedUnion('t', clientCommandSchemas)
@@ -307,14 +211,7 @@ export const protocolErrorCodeSchema = z.enum([
   'AUTHENTICATION_FAILED',
   'DUPLICATE_REQUEST',
   'UNKNOWN_RESOURCE',
-  'UNKNOWN_RUNTIME',
   'UNSUPPORTED_CAPABILITY',
-  'RUNTIME_UNAVAILABLE',
-  'MANAGED_WORKTREE_REQUIRED',
-  'NOT_A_GIT_REPOSITORY',
-  'WORKTREE_EMPTY_REPOSITORY',
-  'WORKTREE_SOURCE_CHANGED',
-  'LEGACY_QUARANTINE_PURGE_INCOMPLETE',
   'OVERLOADED',
   'INTERNAL_ERROR',
 ])
@@ -338,14 +235,12 @@ const responseMessageSchema = z.union([
       ok: z.literal(true),
       result: z
         .discriminatedUnion('type', [
-          z.object({ type: z.literal('runtime-list'), runtimes: z.array(runtimeDescriptorSchema).max(128) }).strict(),
-          z.object({ type: z.literal('runtime-probe'), probes: z.array(runtimeProbeSchema).max(128) }).strict(),
           z.object({ type: z.literal('last-command'), command: prefillSchema.nullable() }).strict(),
-          z.object({ type: z.literal('chat-created'), chat: chatInfoSchema }).strict(),
-          worktreeSourceInspectionSchema,
-          worktreeDiffReviewSchema,
-          chatHistoryPageSchema,
-          legacyOrphanQuarantineSummaryResultSchema,
+          vistazoSchema,
+          /** `rechazo: null` = se escribió. */
+          z.object({ type: z.literal('reply'), rechazo: rechazoSchema.nullable() }).strict(),
+          z.object({ type: z.literal('attempt-plan'), plan: planSchema }).strict(),
+          z.object({ type: z.literal('attempt-review'), intento: intentoVistaSchema }).strict(),
         ])
         .optional(),
     })
@@ -428,6 +323,8 @@ const serverNotificationSchema = z.union([
       bandeja: z.array(entradaSchema).max(MAX_BANDEJA),
     })
     .strict(),
+  // Todos, solo para quien negoció `attempts`: tras cada `list` y en cada cambio.
+  z.object({ t: z.literal('attempts'), encargos: z.array(encargoVistaSchema).max(MAX_ENCARGOS_GUARDADOS) }).strict(),
   z.object({ t: z.literal('exit'), id: sessionIdSchema, exitCode: z.number().int() }).strict(),
   z
     .object({
@@ -438,71 +335,8 @@ const serverNotificationSchema = z.union([
       retryable: z.boolean(),
     })
     .strict(),
-  z.object({ t: z.literal('chats'), chats: z.array(chatInfoSchema).max(10_000) }).strict(),
-  z
-    .object({
-      t: z.literal('chats-page'),
-      listId: requestIdSchema,
-      page: z.number().int().nonnegative(),
-      totalItems: z.number().int().nonnegative().max(MAX_CHAT_LIST_TOTAL_ITEMS),
-      hasMore: z.boolean(),
-      chats: z.array(chatInfoSchema).max(MAX_CHAT_LIST_PAGE_ITEMS),
-    })
-    .strict(),
-  z
-    .object({
-      t: z.literal('chat-list-error'),
-      listId: requestIdSchema,
-      code: protocolErrorCodeSchema,
-      message: textSchema,
-      retryable: z.boolean(),
-    })
-    .strict(),
-  z
-    .object({
-      t: z.literal('chat-event'),
-      id: sessionIdSchema,
-      subscriptionId: subscriptionIdSchema.optional(),
-      seq: z.number().int().positive(),
-      evento: durableChatEventSchema,
-    })
-    .strict(),
-  z
-    .object({
-      t: z.literal('chat-delta'),
-      id: sessionIdSchema,
-      subscriptionId: subscriptionIdSchema.optional(),
-      evento: ephemeralChatEventSchema,
-    })
-    .strict(),
-  z
-    .object({
-      t: z.literal('chat-transcript'),
-      id: sessionIdSchema,
-      subscriptionId: subscriptionIdSchema.optional(),
-      eventos: z.array(durableChatEventSchema).max(MAX_TRANSCRIPT_PAGE_EVENTS),
-      secuencias: z.array(z.number().int().positive()).max(MAX_TRANSCRIPT_PAGE_EVENTS),
-      nextSeq: z.number().int().nonnegative(),
-      hasMore: z.boolean(),
-    })
-    .strict()
-    .refine((value) => value.eventos.length === value.secuencias.length, {
-      message: 'eventos y secuencias deben tener la misma longitud',
-    }),
-  z
-    .object({
-      t: z.literal('chat-tail'),
-      id: sessionIdSchema,
-      subscriptionId: subscriptionIdSchema,
-      eventos: z.array(durableChatEventSchema).max(MAX_TRANSCRIPT_PAGE_EVENTS),
-      secuencias: z.array(z.number().int().positive()).max(MAX_TRANSCRIPT_PAGE_EVENTS),
-      throughSeq: z.number().int().nonnegative(),
-      hasOlder: z.boolean(),
-    })
-    .strict()
-    .refine((value) => value.eventos.length === value.secuencias.length, {
-      message: 'eventos y secuencias deben tener la misma longitud',
-    }),
+  // Del chat que hubo hasta 3.13: un daemon de entonces las difunde sin que se las pidan. No se leen.
+  z.looseObject({ t: z.enum(['chats', 'chats-page', 'chat-list-error']) }),
   z
     .object({
       t: z.literal('protocol-error'),
@@ -531,21 +365,14 @@ export function initializeMessage(
     client: { name, version },
     capabilities: [
       'request-response',
-      'sequenced-chat-replay',
       'binary-pty',
-      'agent-runtimes',
-      'managed-worktrees',
       'chunked-pty-snapshot',
-      'ephemeral-chat-deltas',
-      'paged-chat-list',
       'paged-session-list',
-      'chat-subscriptions',
-      'backward-chat-pagination',
-      'managed-worktree-review',
       'authoritative-ui-commands',
-      'legacy-quarantine-maintenance',
       'session-attention',
       'routines',
+      'attempts',
+      'desk',
     ],
   }
 }

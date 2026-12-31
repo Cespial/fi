@@ -1,5 +1,5 @@
 import { execFile, spawn } from 'node:child_process'
-import { access, mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -75,6 +75,47 @@ async function waitForBrowserWindow(port, child, socketPath, spawnFailure) {
     throw new Error('la BrowserWindow desapareció durante la ventana de estabilidad')
   }
   return target
+}
+
+async function preguntar({ webSocketDebuggerUrl }, expression) {
+  const conexion = new globalThis.WebSocket(webSocketDebuggerUrl)
+  try {
+    return await Promise.race([
+      new Promise((resolve, reject) => {
+        conexion.onerror = () => reject(new Error('no se pudo hablar con la ventana empaquetada'))
+        conexion.onmessage = ({ data }) => resolve(JSON.parse(data).result?.result?.value)
+        conexion.onopen = () =>
+          conexion.send(
+            JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression, awaitPromise: true } }),
+          )
+      }),
+      delay(STARTUP_TIMEOUT_MS).then(() => 'sin respuesta'),
+    ])
+  } finally {
+    conexion.close()
+  }
+}
+
+/** El hilo y el proceso aparte se cargan desde dentro del asar: aquí se ve que arrancan y contestan. */
+async function comprobarAuxiliares(target) {
+  const fin = await preguntar(
+    target,
+    `new Promise((contestar) => {
+      window.estacion.onConversaciones((tanda) => contestar(tanda.fin))
+      window.estacion.buscarConversaciones(Number.MAX_SAFE_INTEGER, 'nada', null)
+    })`,
+  )
+  if (fin !== 'completa') throw new Error(`la búsqueda en conversaciones no contestó: ${fin}`)
+  const encargo = await preguntar(
+    target,
+    `new Promise((contestar) => {
+      window.estacion.onEncargos(({ problema, encargos }) => {
+        if (problema !== null || encargos.length > 0) contestar(problema ?? encargos[0].id)
+      })
+      window.estacion.mirarEncargos(null)
+    })`,
+  )
+  if (encargo !== 'app/plan.gdoc') throw new Error(`la carpeta de encargos no se leyó: ${encargo}`)
 }
 
 async function pidsUsingSocket(socketPath) {
@@ -176,6 +217,12 @@ const userData = join(temporaryHome, 'user-data')
 const temporaryFiles = join(temporaryHome, 'tmp')
 const socketPath = join(userData, 'daemon-v3.sock')
 await Promise.all([mkdir(userData, { recursive: true }), mkdir(temporaryFiles, { recursive: true })])
+await Promise.all([
+  mkdir(join(temporaryHome, '.fi'), { recursive: true, mode: 0o700 }),
+  mkdir(join(temporaryHome, 'encargos/app'), { recursive: true }),
+])
+await writeFile(join(temporaryHome, '.fi/config.json'), JSON.stringify({ encargos: '~/encargos' }), { mode: 0o600 })
+await writeFile(join(temporaryHome, 'encargos/app/plan.gdoc'), '{}')
 const remoteDebuggingPort = await freeLoopbackPort()
 let standardOutput = ''
 let standardError = ''
@@ -216,6 +263,7 @@ child.stderr.setEncoding('utf8').on('data', (chunk) => {
 
 try {
   const target = await waitForBrowserWindow(remoteDebuggingPort, child, socketPath, spawnFailure)
+  await comprobarAuxiliares(target)
   console.log(`smoke GUI válido: BrowserWindow empaquetada estable (${target.title || target.url})`)
 } catch (error) {
   const diagnostics = [standardOutput && `stdout:\n${standardOutput}`, standardError && `stderr:\n${standardError}`]

@@ -3,6 +3,8 @@ import { DaemonClient } from '@estacion/client'
 import { isSocketLive } from '@estacion/protocol'
 
 const CONSULTA_MS = 5_000
+/** `lsof` recorre todos los procesos: con el Mac muy cargado pasa de los 5 s. */
+const IDENTIFICAR_MS = 20_000
 const SOLTAR_SOCKET_MS = 5_000
 /** El daemon se da 15 s para cerrar sus procesos antes de salir por su cuenta. */
 const SALIR_MS = 17_000
@@ -16,7 +18,7 @@ export type Cierre = 'cerrado' | 'ocupado' | 'dudoso' | 'no-cierra'
 
 function ejecutar(programa: string, argumentos: string[]): Promise<string> {
   return new Promise((resolve, reject) => {
-    execFile(programa, argumentos, { timeout: CONSULTA_MS, encoding: 'utf8' }, (error, salida) => {
+    execFile(programa, argumentos, { timeout: IDENTIFICAR_MS, encoding: 'utf8' }, (error, salida) => {
       if (error) reject(error)
       else resolve(salida)
     })
@@ -36,11 +38,10 @@ async function pidDelDaemon(path: string, entrada: string): Promise<number | nul
   return comando.endsWith('/termd.mjs') || comando.endsWith(` ${entrada}`) ? pid : null
 }
 
-/** Le pregunta al daemon por sus terminales, chats y rutinas. Rechaza si no contesta a todo. */
+/** Le pregunta al daemon por sus terminales y rutinas. Rechaza si no contesta a todo. */
 function estaOcupado(client: DaemonClient): Promise<boolean> {
   return new Promise((resolve, reject) => {
     let sesiones: boolean | undefined
-    let chats: boolean | undefined
     // Un daemon sin rutinas no las menciona.
     let rutinas: boolean | undefined = client.hasCapability('routines') ? undefined : false
     const terminar = (concluir: () => void) => {
@@ -49,8 +50,8 @@ function estaOcupado(client: DaemonClient): Promise<boolean> {
       concluir()
     }
     const revisar = () => {
-      if (sesiones === undefined || chats === undefined || rutinas === undefined) return
-      const ocupado = sesiones || chats || rutinas
+      if (sesiones === undefined || rutinas === undefined) return
+      const ocupado = sesiones || rutinas
       terminar(() => resolve(ocupado))
     }
     const plazo = setTimeout(() => terminar(() => reject(new Error('el daemon no contestó'))), CONSULTA_MS)
@@ -58,10 +59,6 @@ function estaOcupado(client: DaemonClient): Promise<boolean> {
       client.onSessions((lista) => {
         // Una que terminó también cuenta: su resultado sigue en pantalla hasta que se cierre.
         sesiones = lista.length > 0
-        revisar()
-      }),
-      client.onChats((lista) => {
-        chats = lista.some(({ estado }) => estado !== 'waiting')
         revisar()
       }),
       client.onRoutines((estado) => {
@@ -73,7 +70,6 @@ function estaOcupado(client: DaemonClient): Promise<boolean> {
       client.onStatus(() => terminar(() => reject(new Error('el daemon se desconectó')))),
     ]
     client.list()
-    client.chatList()
   })
 }
 

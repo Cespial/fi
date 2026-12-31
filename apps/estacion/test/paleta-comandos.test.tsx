@@ -557,9 +557,11 @@ describe('proyectos', () => {
     expect(pintado.textContent).toHaveLength(401)
   })
 
-  it('sin proyectos dice dónde añadirlos', () => {
+  it('sin proyectos dice qué son y cómo empezar', () => {
     abrir({ proyectos: [] })
-    expect(screen.getByRole('status')).toHaveTextContent('Sin proyectos. Añádelos en ~/.fi/config.json')
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'Un proyecto es una carpeta con sus agentes, sus comandos y sus pruebas. Entra en la suya con cd',
+    )
     expect(screen.queryByRole('button')).not.toBeInTheDocument()
   })
 

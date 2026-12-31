@@ -2,18 +2,18 @@ import type { ComandoPaleta } from './PaletaComandos.js'
 
 export interface ContextoComandos {
   conectado: boolean
-  chatPropio: boolean
-  seleccion: { tipo: 'chat' | 'terminal'; id: string } | null
+  /** Hay una terminal con el foco. */
+  enTerminal: boolean
   /** En `ordenVisual`: la posición es el número de ⌘1…⌘9. */
-  sesiones: Array<{ tipo: 'chat' | 'terminal'; id: string; titulo: string; detalle: string; estado: string | null }>
+  sesiones: Array<{ id: string; titulo: string; detalle: string; estado: string | null }>
   /** Paneles, se vean o no: con uno no hay panel que cerrar ni que ampliar. */
   paneles: number
   puedeDividir: boolean
   ampliado: boolean
-  /** Hay alguna terminal a la que ir con ⌘U. */
+  /** Hay alguna terminal a la que ir con ⌘U, si el daemon no tiene mesa. */
   hayAtencion: boolean
-  /** Lo que espera una decisión en la bandeja. */
-  pendientes: number
+  /** El daemon deja mirar y responder sin ir a cada terminal. */
+  mesa: boolean
   /** Rutinas definidas; 0 también con un daemon que no las tiene. */
   rutinas: number
   /** Terminales reabiertas con su agente escrito e intacto; `abrirReanudar` lleva a la confirmación. */
@@ -24,17 +24,14 @@ export interface ContextoComandos {
   terminarActualizacion: (() => void) | null
   /** Empieza a dictar con las manos libres; `null` = aquí no se puede. */
   dictar: (() => void) | null
-  ordenChats: 'recencia' | 'proyecto'
-  hayChats: boolean
-  puedeRevisarDiff: boolean
+  /** `null` = no está instalado, o no hay selección ni salida que enviar. */
+  enviarAGrok: (() => void) | null
   emitir: (accion: string) => void
   abrirSelectorAgentes: () => void
   abrirSelectorProyectos: () => void
   abrirReanudar: () => void
-  abrirBandeja: () => void
   abrirRutinas: () => void
-  revisarDiff: () => void
-  cambiarOrdenChats: () => void
+  abrirConfig: () => void
 }
 
 /**
@@ -43,8 +40,7 @@ export interface ContextoComandos {
  * su sitio en el menú de macOS.
  */
 export function construirComandos(ctx: ContextoComandos): ComandoPaleta[] {
-  const { conectado, emitir } = ctx
-  const enTerminal = ctx.seleccion?.tipo === 'terminal'
+  const { conectado, emitir, enTerminal } = ctx
   const conPaneles = enTerminal && ctx.paneles > 1
   const puedeDividir = enTerminal && conectado && ctx.puedeDividir
   const comandos: ComandoPaleta[] = []
@@ -62,9 +58,9 @@ export function construirComandos(ctx: ContextoComandos): ComandoPaleta[] {
     palabras: ['procesos', 'bucles'],
     ejecutar: ctx.abrirSelectorProyectos,
   })
-  ofrecer(ctx.pendientes > 0, 'bandeja', `Bandeja (${ctx.pendientes})…`, {
-    palabras: ['pendientes'],
-    ejecutar: ctx.abrirBandeja,
+  ofrecer(conectado && ctx.mesa, 'abrir-mesa', 'Mesa', {
+    atajo: '⌘U',
+    palabras: ['agentes', 'responder', 'atención', 'pendientes', 'bandeja'],
   })
   ofrecer(conectado && ctx.rutinas > 0, 'rutinas', 'Rutinas…', { ejecutar: ctx.abrirRutinas })
   ofrecer(conectado, 'nueva-terminal', 'Nueva terminal', { atajo: '⌘T' })
@@ -75,7 +71,7 @@ export function construirComandos(ctx: ContextoComandos): ComandoPaleta[] {
     palabras: ['maximizar', 'zoom'],
   })
   ofrecer(conPaneles, 'cerrar-panel', 'Cerrar panel', { atajo: '⌥⌘W' })
-  ofrecer(ctx.hayAtencion, 'siguiente-atencion', 'Siguiente que te necesita', { atajo: '⌘U', palabras: ['atención'] })
+  ofrecer(!ctx.mesa && ctx.hayAtencion, 'mesa', 'Siguiente que te necesita', { atajo: '⌘U', palabras: ['atención'] })
   ofrecer(enTerminal, 'buscar', 'Buscar…', { atajo: '⌘F' })
   if (ctx.dictar !== null) {
     ofrecer(enTerminal && conectado, 'dictar', 'Dictar', {
@@ -84,8 +80,18 @@ export function construirComandos(ctx: ContextoComandos): ComandoPaleta[] {
       ejecutar: ctx.dictar,
     })
   }
+  if (ctx.enviarAGrok !== null) {
+    ofrecer(enTerminal, 'enviar-a-grok', 'Enviar a Grok', {
+      palabras: ['selección', 'salida'],
+      ejecutar: ctx.enviarAGrok,
+    })
+  }
   ofrecer(enTerminal, 'limpiar', 'Limpiar pantalla', { atajo: '⌘L', palabras: ['clear', 'borrar'] })
   ofrecer(true, 'alternar-sidebar', 'Barra lateral', { atajo: '⌘B', palabras: ['sidebar', 'mostrar', 'ocultar'] })
+  ofrecer(true, 'abrir-config', 'Abrir configuración', {
+    palabras: ['config.json', 'ajustes', 'preferencias'],
+    ejecutar: ctx.abrirConfig,
+  })
   ofrecer(enTerminal, 'matar', 'Terminar proceso', { atajo: '⌘W', palabras: ['matar', 'cerrar'] })
   ofrecer(conectado && ctx.reanudables > 0, 'reanudar-agentes', `Reanudar agentes (${ctx.reanudables})…`, {
     ejecutar: ctx.abrirReanudar,
@@ -114,10 +120,9 @@ export function construirComandos(ctx: ContextoComandos): ComandoPaleta[] {
     // No tiene atajo ni menú: sale al escribirlo.
     ofrecer(enTerminal, 'reanudar-agente', 'Reanudar agente', { soloAlBuscar: true, ejecutar: ctx.reanudarAgente })
   }
-  for (const [indice, { tipo, id, titulo, detalle, estado }] of ctx.sesiones.entries()) {
-    if (tipo === 'chat' && !ctx.chatPropio) continue
+  for (const [indice, { id, titulo, detalle, estado }] of ctx.sesiones.entries()) {
     comandos.push({
-      id: `sesion-${tipo}-${id}`,
+      id: `sesion-${id}`,
       titulo,
       detalle,
       estado: estado ?? undefined,
@@ -127,17 +132,5 @@ export function construirComandos(ctx: ContextoComandos): ComandoPaleta[] {
       ejecutar: () => emitir(`sesion-${indice + 1}`),
     })
   }
-  if (!ctx.chatPropio) return comandos
-
-  const chat = ctx.seleccion?.tipo === 'chat' ? ctx.seleccion.id : null
-  ofrecer(chat !== null, `chat-renombrar:${chat}`, 'Renombrar chat')
-  ofrecer(chat !== null, `chat-borrar:${chat}`, 'Borrar chat')
-  ofrecer(ctx.puedeRevisarDiff, 'revisar-diff', 'Revisar cambios del worktree', { ejecutar: ctx.revisarDiff })
-  ofrecer(
-    ctx.hayChats,
-    'ordenar-chats',
-    ctx.ordenChats === 'recencia' ? 'Ordenar chats por proyecto' : 'Ordenar chats por recientes',
-    { ejecutar: ctx.cambiarOrdenChats },
-  )
   return comandos
 }

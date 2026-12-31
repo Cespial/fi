@@ -5,38 +5,32 @@ import {
   FrameDecoder,
   initializeMessage,
   installationTokenSchema,
-  MAX_CHAT_LIST_TOTAL_BYTES,
-  MAX_CHAT_LIST_TOTAL_ITEMS,
+  MINOR_INTENTOS,
+  MINOR_MESA,
   MAX_CLIENT_QUEUE_BYTES,
   MAX_PTY_SNAPSHOT_BYTES,
   MAX_PTY_SNAPSHOT_CHUNK_BYTES,
   MAX_PTY_SNAPSHOT_CHUNKS,
   MAX_SESSION_LIST_TOTAL_BYTES,
   MAX_SESSION_LIST_TOTAL_ITEMS,
-  MAX_TRANSCRIPT_PAGE_BYTES,
-  MAX_TRANSCRIPT_PAGE_EVENTS,
   parseServerMessage,
   PROTOCOL_MAJOR,
   requestMessage,
   readInstallationToken,
-  type ChatEvent,
-  type ChatHistoryPage,
-  type ChatInfo,
   type ClientCommand,
+  type EncargoVista,
   type EstadoRutinas,
-  type ExecutionProfile,
-  type LegacyOrphanQuarantineSummary,
+  type IntentoVista,
+  type PlanDeIntentos,
   type ProtocolErrorCode,
   type ProtocolCapability,
+  type Rechazo,
+  type Respuesta,
   type ResponseResult,
-  type RuntimeDescriptor,
-  type RuntimeProbe,
   type ServerMessage,
   type SessionAttention,
   type SessionInfo,
-  type TrackedChangesConsent,
-  type WorktreeDiffReview,
-  type WorktreeSourceInspection,
+  type Vistazo,
 } from '@estacion/protocol'
 
 export type ConnectionStatus = 'connected' | 'disconnected'
@@ -56,7 +50,8 @@ export interface CreateOptions {
 
 export interface DaemonClientOptions {
   requestTimeoutMs?: number
-  longRequestTimeoutMs?: number
+  /** Un daemon vivo en un Mac muy cargado puede tardar más de lo normal en saludar. */
+  handshakeTimeoutMs?: number
 }
 
 /** Fallos locales que nunca llegan en una Response del daemon. */
@@ -70,33 +65,6 @@ interface PendingHandshake {
   timer: ReturnType<typeof setTimeout>
   resolve: () => void
   reject: (error: Error) => void
-}
-
-interface TranscriptLoad {
-  subscriptionId: string | null
-  generation: string
-  entries: Map<number, { event: ChatEvent; bytes: number }>
-  order: number[]
-  orderHead: number
-  bytes: number
-  startSeq: number
-  pageCursor: number
-  expectedSeq: number
-  truncated: boolean
-  tail: boolean
-}
-
-interface ActiveChatSubscription {
-  chatId: string
-  subscriptionId: string | null
-  generation: string
-}
-
-interface LegacyOpen {
-  chatId: string
-  afterSeq: number
-  generation: string
-  replaying: boolean
 }
 
 interface PendingRequest {
@@ -321,106 +289,12 @@ export class ClientWriteQueue {
   }
 }
 
-type ChatListPage = Extract<ServerMessage, { t: 'chats-page' }>
-
-class ChatListAssemblyError extends Error {
+class SessionListAssemblyError extends Error {
   constructor(
     message: string,
     readonly code: ProtocolErrorCode,
   ) {
     super(message)
-  }
-}
-
-interface ChatListTransfer {
-  listId: string
-  nextPage: number
-  totalItems: number
-  bytes: number
-  chats: ChatInfo[]
-  ids: Set<string>
-}
-
-/** @internal Agregador puro y acotado para pruebas adversariales. */
-export class ChatListAssembler {
-  #active: ChatListTransfer | undefined
-
-  constructor(
-    private readonly maxItems = MAX_CHAT_LIST_TOTAL_ITEMS,
-    private readonly maxBytes = MAX_CHAT_LIST_TOTAL_BYTES,
-  ) {}
-
-  accept(page: ChatListPage): ChatInfo[] | undefined {
-    if (page.page === 0) {
-      this.#active = {
-        listId: page.listId,
-        nextPage: 0,
-        totalItems: page.totalItems,
-        bytes: 2,
-        chats: [],
-        ids: new Set(),
-      }
-    }
-    const active = this.#active
-    if (active === undefined || active.listId !== page.listId || active.nextPage !== page.page) {
-      throw new ChatListAssemblyError('página de chats fuera de orden o de otra transferencia', 'INVALID_MESSAGE')
-    }
-    if (page.totalItems !== active.totalItems || page.totalItems > this.maxItems) {
-      throw new ChatListAssemblyError('la lista de chats excede el límite local de items', 'OVERLOADED')
-    }
-    if (page.hasMore && page.chats.length === 0) {
-      throw new ChatListAssemblyError('una página intermedia de chats no puede estar vacía', 'INVALID_MESSAGE')
-    }
-    for (const chat of page.chats) {
-      if (active.ids.has(chat.id)) {
-        throw new ChatListAssemblyError('la lista paginada contiene chats duplicados', 'INVALID_MESSAGE')
-      }
-      const bytes = Buffer.byteLength(JSON.stringify(chat), 'utf8')
-      const nextBytes = active.bytes + bytes + (active.chats.length === 0 ? 0 : 1)
-      if (nextBytes > this.maxBytes || active.chats.length + 1 > this.maxItems) {
-        throw new ChatListAssemblyError(
-          `la lista de chats excede el límite local de ${this.maxBytes} bytes o ${this.maxItems} items`,
-          'OVERLOADED',
-        )
-      }
-      active.ids.add(chat.id)
-      active.chats.push(chat)
-      active.bytes = nextBytes
-    }
-    active.nextPage++
-    if (page.hasMore) {
-      if (active.chats.length >= active.totalItems) {
-        throw new ChatListAssemblyError('la lista anuncia más páginas después de completarse', 'INVALID_MESSAGE')
-      }
-      return undefined
-    }
-    if (active.chats.length !== active.totalItems) {
-      throw new ChatListAssemblyError('la lista terminó con un número de chats inesperado', 'INVALID_MESSAGE')
-    }
-    this.#active = undefined
-    return active.chats
-  }
-
-  inline(chats: ChatInfo[]): ChatInfo[] {
-    let bytes = 2
-    if (chats.length > this.maxItems) {
-      throw new ChatListAssemblyError('la lista de chats excede el límite local de items', 'OVERLOADED')
-    }
-    for (const [index, chat] of chats.entries()) {
-      bytes += Buffer.byteLength(JSON.stringify(chat), 'utf8') + (index === 0 ? 0 : 1)
-      if (bytes > this.maxBytes) {
-        throw new ChatListAssemblyError(
-          `la lista de chats excede el límite local de ${this.maxBytes} bytes`,
-          'OVERLOADED',
-        )
-      }
-    }
-    this.#active = undefined
-    return chats
-  }
-
-  clear(): void {
-    this.#active = undefined
   }
 }
 
@@ -457,22 +331,22 @@ export class SessionListAssembler {
     }
     const active = this.#active
     if (active === undefined || active.listId !== page.listId || active.nextPage !== page.page) {
-      throw new ChatListAssemblyError('página de sesiones fuera de orden o de otra transferencia', 'INVALID_MESSAGE')
+      throw new SessionListAssemblyError('página de sesiones fuera de orden o de otra transferencia', 'INVALID_MESSAGE')
     }
     if (page.totalItems !== active.totalItems || page.totalItems > this.maxItems) {
-      throw new ChatListAssemblyError('la lista de sesiones excede el límite local de items', 'OVERLOADED')
+      throw new SessionListAssemblyError('la lista de sesiones excede el límite local de items', 'OVERLOADED')
     }
     if (page.hasMore && page.sessions.length === 0) {
-      throw new ChatListAssemblyError('una página intermedia de sesiones no puede estar vacía', 'INVALID_MESSAGE')
+      throw new SessionListAssemblyError('una página intermedia de sesiones no puede estar vacía', 'INVALID_MESSAGE')
     }
     for (const session of page.sessions) {
       if (active.ids.has(session.id)) {
-        throw new ChatListAssemblyError('la lista paginada contiene sesiones duplicadas', 'INVALID_MESSAGE')
+        throw new SessionListAssemblyError('la lista paginada contiene sesiones duplicadas', 'INVALID_MESSAGE')
       }
       const bytes = Buffer.byteLength(JSON.stringify(session), 'utf8')
       const nextBytes = active.bytes + bytes + (active.sessions.length === 0 ? 0 : 1)
       if (nextBytes > this.maxBytes || active.sessions.length + 1 > this.maxItems) {
-        throw new ChatListAssemblyError(
+        throw new SessionListAssemblyError(
           `la lista de sesiones excede el límite local de ${this.maxBytes} bytes o ${this.maxItems} items`,
           'OVERLOADED',
         )
@@ -484,12 +358,12 @@ export class SessionListAssembler {
     active.nextPage++
     if (page.hasMore) {
       if (active.sessions.length >= active.totalItems) {
-        throw new ChatListAssemblyError('la lista anuncia más páginas después de completarse', 'INVALID_MESSAGE')
+        throw new SessionListAssemblyError('la lista anuncia más páginas después de completarse', 'INVALID_MESSAGE')
       }
       return undefined
     }
     if (active.sessions.length !== active.totalItems) {
-      throw new ChatListAssemblyError('la lista terminó con un número de sesiones inesperado', 'INVALID_MESSAGE')
+      throw new SessionListAssemblyError('la lista terminó con un número de sesiones inesperado', 'INVALID_MESSAGE')
     }
     this.#active = undefined
     return active.sessions
@@ -498,12 +372,12 @@ export class SessionListAssembler {
   inline(sessions: SessionInfo[]): SessionInfo[] {
     let bytes = 2
     if (sessions.length > this.maxItems) {
-      throw new ChatListAssemblyError('la lista de sesiones excede el límite local de items', 'OVERLOADED')
+      throw new SessionListAssemblyError('la lista de sesiones excede el límite local de items', 'OVERLOADED')
     }
     for (const [index, session] of sessions.entries()) {
       bytes += Buffer.byteLength(JSON.stringify(session), 'utf8') + (index === 0 ? 0 : 1)
       if (bytes > this.maxBytes) {
-        throw new ChatListAssemblyError(
+        throw new SessionListAssemblyError(
           `la lista de sesiones excede el límite local de ${this.maxBytes} bytes`,
           'OVERLOADED',
         )
@@ -522,17 +396,9 @@ const RECONNECT_BASE_MS = 250
 const RECONNECT_MAX_MS = 5000
 const HANDSHAKE_TIMEOUT_MS = 2000
 const REQUEST_TIMEOUT_MS = 15_000
-const LONG_REQUEST_TIMEOUT_MS = 5 * 60_000
 const PTY_SNAPSHOT_TIMEOUT_MS = 30_000
 const CLIENT_DRAIN_TIMEOUT_MS = 5_000
 const MAX_CORRELATED_ERRORS = 4_096
-const MAX_BUFFERED_TRANSCRIPT_EVENTS = MAX_TRANSCRIPT_PAGE_EVENTS
-// Reserva holgura para el envelope IPC y la metadata del callback. El cliente
-// recorre todo el replay pero solo conserva esta ventana final en memoria.
-// El cruce main → renderer conserva el mismo presupuesto que una página de
-// historial. Así el cliente puede consumir un replay enorme sin entregar al
-// renderer un único structured-clone de varios MiB.
-const MAX_TRANSCRIPT_WINDOW_BYTES = MAX_TRANSCRIPT_PAGE_BYTES - 4_096
 
 export class DaemonClient {
   #socket: Socket | undefined
@@ -545,10 +411,6 @@ export class DaemonClient {
   #nextRequest = 0
   #handshake: PendingHandshake | undefined
   #connectPromise: Promise<void> | undefined
-  #transcriptLoads = new Map<string, TranscriptLoad>()
-  #chatSubscription: ActiveChatSubscription | undefined
-  #legacyWire: LegacyOpen | undefined
-  #pendingLegacyOpen: LegacyOpen | undefined
   #pendingRequests = new Map<string, PendingRequest>()
   #daemonCapabilities = new Set<ProtocolCapability>()
   #daemonProtocolMinor = 0
@@ -557,25 +419,19 @@ export class DaemonClient {
   #ptyLifecycles = new Map<string, PtyLifecycleState>()
   #ignoredPtyOutput = new Set<string>()
   #cancelledPtyTransfers = new Map<string, string>()
-  #chatLists = new ChatListAssembler()
   #sessionLists = new SessionListAssembler()
   #ptySnapshotTimer: ReturnType<typeof setTimeout> | undefined
   #writer: ClientWriteQueue | undefined
   #requestTimeoutMs: number
-  #longRequestTimeoutMs: number
+  #handshakeTimeoutMs: number
 
   #sessionsListeners = new Set<(sessions: SessionInfo[]) => void>()
   #attentionListeners = new Set<(states: SessionAttention[]) => void>()
   #routinesListeners = new Set<(estado: EstadoRutinas) => void>()
+  #attemptsListeners = new Set<(encargos: EncargoVista[]) => void>()
   #attachedListeners = new Set<(id: string, snapshot: string) => void>()
   #outputListeners = new Set<(id: string, data: Uint8Array) => void>()
   #statusListeners = new Set<(status: ConnectionStatus) => void>()
-  #chatsListeners = new Set<(chats: ChatInfo[]) => void>()
-  #chatEventListeners = new Set<(id: string, evento: ChatEvent, seq: number | null) => void>()
-  #chatTranscriptListeners = new Set<
-    (id: string, eventos: ChatEvent[], startSeq: number, nextSeq: number, truncated: boolean) => void
-  >()
-  #chatTranscriptErrorListeners = new Set<(id: string, error: Error) => void>()
   #errorListeners = new Set<(error: Error) => void>()
 
   constructor(
@@ -588,10 +444,7 @@ export class DaemonClient {
       return value
     }
     this.#requestTimeoutMs = positiveTimeout(options.requestTimeoutMs ?? REQUEST_TIMEOUT_MS, 'requestTimeoutMs')
-    this.#longRequestTimeoutMs = positiveTimeout(
-      options.longRequestTimeoutMs ?? LONG_REQUEST_TIMEOUT_MS,
-      'longRequestTimeoutMs',
-    )
+    this.#handshakeTimeoutMs = positiveTimeout(options.handshakeTimeoutMs ?? HANDSHAKE_TIMEOUT_MS, 'handshakeTimeoutMs')
   }
 
   connect(): Promise<void> {
@@ -615,9 +468,12 @@ export class DaemonClient {
 
       const id = this.#id('initialize')
       const timer = setTimeout(() => {
-        this.#rejectHandshake(socket, new Error('el daemon no completó initialize a tiempo'))
+        this.#rejectHandshake(
+          socket,
+          new DaemonRequestError('el daemon no completó initialize a tiempo', 'REQUEST_TIMEOUT', true),
+        )
         socket.destroy()
-      }, HANDSHAKE_TIMEOUT_MS)
+      }, this.#handshakeTimeoutMs)
       timer.unref?.()
       this.#handshake = { socket, id, settled: false, timer, resolve, reject }
 
@@ -652,11 +508,6 @@ export class DaemonClient {
         this.#socket = undefined
         writer.dispose()
         if (this.#writer === writer) this.#writer = undefined
-        this.#transcriptLoads.clear()
-        this.#chatSubscription = undefined
-        this.#legacyWire = undefined
-        this.#pendingLegacyOpen = undefined
-        this.#chatLists.clear()
         this.#sessionLists.clear()
         this.#resetPtyLifecycle()
         this.#daemonCapabilities.clear()
@@ -694,11 +545,6 @@ export class DaemonClient {
     this.#socket?.destroy()
     this.#socket = undefined
     this.#ready = false
-    this.#transcriptLoads.clear()
-    this.#chatSubscription = undefined
-    this.#legacyWire = undefined
-    this.#pendingLegacyOpen = undefined
-    this.#chatLists.clear()
     this.#sessionLists.clear()
     this.#resetPtyLifecycle()
     this.#daemonCapabilities.clear()
@@ -744,6 +590,20 @@ export class DaemonClient {
   attentionSeen(id: string, seq: number): void {
     if (this.hasCapability('session-attention')) this.#send({ t: 'attention-seen', id, seq })
   }
+  /** Las últimas líneas de una terminal y si se le puede responder. */
+  async peek(id: string): Promise<Vistazo> {
+    this.#requireCapability('desk')
+    const result = await this.#request({ t: 'peek', id })
+    if (result?.type !== 'peek') throw new Error('respuesta peek ausente o inválida')
+    return result
+  }
+  /** Le escribe al agente de esa terminal; `null` = escrito, y si no, por qué no se escribió nada. */
+  async reply(id: string, respuesta: Respuesta): Promise<Rechazo | null> {
+    this.#requireCapability('desk')
+    const result = await this.#request({ t: 'reply', id, ...respuesta })
+    if (result?.type !== 'reply') throw new Error('respuesta reply ausente o inválida')
+    return result.rechazo
+  }
   /** Activa la rutina con la definición de esa huella; `null` la pausa. */
   async routineSet(proyecto: string, rutina: string, huella: string | null): Promise<void> {
     this.#requireCapability('routines')
@@ -757,6 +617,33 @@ export class DaemonClient {
   /** Quita de la bandeja una entrada de rutina. */
   inboxSeen(id: string): void {
     if (this.hasCapability('routines')) this.#send({ t: 'inbox-seen', id })
+  }
+  /** Lo que se haría con un encargo en ese proyecto; rechaza con el motivo si no se puede. */
+  async attemptPlan(proyecto: string): Promise<PlanDeIntentos> {
+    this.#requireCapability('attempts')
+    const result = await this.#request({ t: 'attempt-plan', proyecto })
+    if (result?.type !== 'attempt-plan') throw new Error('respuesta attempt-plan ausente o inválida')
+    return result.plan
+  }
+  /** Empieza el plan de esa huella. Resuelve cuando queda apuntado; lo demás llega por `onAttempts`. */
+  async attemptStart(proyecto: string, huella: string, agentes: string[], encargo: string): Promise<void> {
+    this.#requireCapability('attempts')
+    await this.#request({ t: 'attempt-start', proyecto, huella, agentes, encargo })
+  }
+  /** Guarda en su rama lo que haya en la copia de ese intento, y lo devuelve contado. */
+  async attemptReview(id: string): Promise<IntentoVista> {
+    this.#requireCapability('attempts')
+    const result = await this.#request({ t: 'attempt-review', id })
+    if (result?.type !== 'attempt-review') throw new Error('respuesta attempt-review ausente o inválida')
+    return result.intento
+  }
+  /** Borra la copia de ese intento, si `marca` sigue siendo la de lo último que se vio; `null` = se sabe que no se pudo medir. */
+  async attemptDiscard(id: string, marca: string | null): Promise<void> {
+    this.#requireCapability('attempts')
+    await this.#request({ t: 'attempt-discard', id, marca })
+  }
+  attemptSeen(encargo: string): void {
+    if (this.hasCapability('attempts')) this.#send({ t: 'attempt-seen', encargo })
   }
   /** Lo negociado con el daemon de esta conexión; `false` mientras no haya una. */
   hasCapability(capability: ProtocolCapability): boolean {
@@ -819,233 +706,6 @@ export class DaemonClient {
     this.#send({ t: 'clear', id })
   }
 
-  chatList(): void {
-    this.#send({ t: 'chat-list' })
-  }
-  async runtimeList(): Promise<RuntimeDescriptor[]> {
-    this.#requireCapability('agent-runtimes')
-    return this.#request({ t: 'runtime-list' }).then((result) => {
-      if (result?.type !== 'runtime-list') throw new Error('respuesta runtime-list ausente o inválida')
-      return result.runtimes
-    })
-  }
-  async runtimeProbe(runtimeId?: string, profile: ExecutionProfile = 'managed-safe'): Promise<RuntimeProbe[]> {
-    this.#requireCapability('agent-runtimes')
-    if (profile !== 'managed-safe' && this.#daemonProtocolMinor < 2) {
-      throw new DaemonRequestError(
-        'el daemon persistente no soporta probes específicos de native-compat',
-        'UNSUPPORTED_CAPABILITY',
-        false,
-      )
-    }
-    return this.#request({
-      t: 'runtime-probe',
-      ...(runtimeId === undefined ? {} : { runtimeId }),
-      ...(this.#daemonProtocolMinor >= 2 ? { profile } : {}),
-    }).then((result) => {
-      if (result?.type !== 'runtime-probe') throw new Error('respuesta runtime-probe ausente o inválida')
-      return result.probes
-    })
-  }
-  async legacyQuarantineSummary(): Promise<LegacyOrphanQuarantineSummary> {
-    this.#requireCapability('legacy-quarantine-maintenance')
-    const result = await this.#request({ t: 'legacy-quarantine-summary' })
-    if (result?.type !== 'legacy-quarantine-summary') {
-      throw new Error('respuesta legacy-quarantine-summary ausente o inválida')
-    }
-    return { orphanRecords: result.orphanRecords, orphanBytes: result.orphanBytes }
-  }
-  async legacyQuarantinePurge(): Promise<LegacyOrphanQuarantineSummary> {
-    this.#requireCapability('legacy-quarantine-maintenance')
-    const result = await this.#request({ t: 'legacy-quarantine-purge' })
-    if (result?.type !== 'legacy-quarantine-summary') {
-      throw new Error('respuesta legacy-quarantine-summary ausente o inválida')
-    }
-    return { orphanRecords: result.orphanRecords, orphanBytes: result.orphanBytes }
-  }
-  async chatCreate(
-    cwd: string,
-    prompt: string,
-    runtimeId = 'claude-agent-sdk',
-    profile: ExecutionProfile = 'managed-safe',
-    trackedChangesConsent?: TrackedChangesConsent,
-  ): Promise<ChatInfo> {
-    this.#requireCapability('agent-runtimes')
-    if (profile === 'managed-safe') this.#requireCapability('managed-worktrees')
-    if (trackedChangesConsent !== undefined) {
-      this.#requireCapability('managed-worktree-review')
-      if (this.#daemonProtocolMinor < 4) {
-        throw new DaemonRequestError(
-          'el daemon persistente no soporta consentimiento versionado de cambios tracked',
-          'UNSUPPORTED_CAPABILITY',
-          false,
-        )
-      }
-    }
-    return this.#request({
-      t: 'chat-create',
-      cwd,
-      prompt,
-      runtimeId,
-      profile,
-      ...(trackedChangesConsent === undefined ? {} : { trackedChangesConsent }),
-    }).then((result) => {
-      if (result?.type !== 'chat-created') throw new Error('respuesta chat-created ausente o inválida')
-      return result.chat
-    })
-  }
-  async worktreeSourceInspect(cwd: string): Promise<WorktreeSourceInspection> {
-    this.#requireCapability('managed-worktree-review')
-    this.#requireWorktreeReviewMinor()
-    const result = await this.#request({ t: 'worktree-source-inspect', cwd })
-    if (result?.type !== 'worktree-source-inspection') {
-      throw new Error('respuesta worktree-source-inspection ausente o inválida')
-    }
-    return result
-  }
-  async worktreeSourceInit(cwd: string): Promise<WorktreeSourceInspection> {
-    this.#requireCapability('managed-worktree-review')
-    this.#requireWorktreeSourceInitMinor()
-    const result = await this.#request({ t: 'worktree-source-init', cwd })
-    if (result?.type !== 'worktree-source-inspection') {
-      throw new Error('respuesta worktree-source-inspection ausente o inválida')
-    }
-    return result
-  }
-  async worktreeDiff(id: string): Promise<WorktreeDiffReview> {
-    this.#requireCapability('managed-worktree-review')
-    this.#requireWorktreeReviewMinor()
-    const result = await this.#request({ t: 'worktree-diff', id })
-    if (result?.type !== 'worktree-diff' || result.id !== id) {
-      throw new Error('respuesta worktree-diff ausente, inválida o de otro chat')
-    }
-    return result
-  }
-  async chatInput(id: string, texto: string): Promise<void> {
-    this.#requireCapability('authoritative-ui-commands')
-    await this.#request({ t: 'chat-input', id, texto })
-  }
-  chatSuscribir(id: string, afterSeq?: number): string | null {
-    const explicit = this.#daemonCapabilities.has('chat-subscriptions')
-    const legacy = !explicit && this.#daemonCapabilities.has('sequenced-chat-replay')
-    if (!this.#ready || (!explicit && !legacy)) {
-      this.#emitError(new Error('el daemon no negoció suscripciones ni replay secuenciado'))
-      return null
-    }
-
-    const previous = this.#chatSubscription
-    if (previous !== undefined) {
-      this.#chatSubscription = undefined
-      if (previous.subscriptionId !== null) {
-        this.#transcriptLoads.delete(previous.chatId)
-        this.#send({
-          t: 'chat-unsubscribe',
-          id: previous.chatId,
-          subscriptionId: previous.subscriptionId,
-        })
-      }
-    }
-
-    const generation = this.#id(explicit ? 'chat-sub' : 'chat-legacy')
-    const subscriptionId = explicit ? generation : null
-    const tail = afterSeq === undefined && explicit && this.#daemonCapabilities.has('backward-chat-pagination')
-    const cursor = afterSeq ?? 0
-    this.#chatSubscription = { chatId: id, subscriptionId, generation }
-    if (legacy) {
-      const wire = this.#legacyWire
-      if (wire?.replaying && wire.chatId === id) {
-        wire.generation = generation
-        const load = this.#transcriptLoads.get(id)
-        if (load !== undefined) load.generation = generation
-        this.#pendingLegacyOpen = undefined
-      } else {
-        this.#pendingLegacyOpen = { chatId: id, afterSeq: cursor, generation, replaying: true }
-        this.#startPendingLegacyOpen()
-      }
-      return null
-    }
-
-    this.#transcriptLoads.set(id, this.#newTranscriptLoad(subscriptionId, generation, cursor, tail))
-    void this.#request({
-      t: 'chat-subscribe',
-      id,
-      subscriptionId: generation,
-      ...(tail ? { replay: { kind: 'tail' as const } } : { afterSeq: cursor }),
-    }).then(
-      () => {
-        if (this.#isCurrentChatSubscription(id, subscriptionId, generation) && this.#transcriptLoads.has(id)) {
-          this.#failTranscriptLoad(id, 'el daemon cerró subscribe sin completar el transcript', 'INVALID_MESSAGE')
-        }
-      },
-      (error: unknown) => {
-        if (!this.#isCurrentChatSubscription(id, subscriptionId, generation)) return
-        // Además de cancelar el trabajo remoto, correlacionar el fallo con el chat
-        // permite al renderer salir de su estado de resync y volver a intentarlo.
-        this.#failTranscriptLoad(
-          id,
-          error instanceof Error ? error.message : String(error),
-          error instanceof DaemonRequestError ? error.code : 'INTERNAL_ERROR',
-        )
-      },
-    )
-    return subscriptionId
-  }
-
-  chatDesuscribir(id: string): void {
-    const current = this.#chatSubscription
-    if (current === undefined || current.chatId !== id) return
-    this.#chatSubscription = undefined
-    if (current.subscriptionId !== null) {
-      this.#transcriptLoads.delete(id)
-      this.#send({ t: 'chat-unsubscribe', id, subscriptionId: current.subscriptionId })
-    } else if (this.#pendingLegacyOpen?.generation === current.generation) {
-      this.#pendingLegacyOpen = undefined
-    }
-  }
-
-  /** Alias de API; el transporte cae a `chat-abrir` ante un daemon 3.1. */
-  chatAbrir(id: string, afterSeq = 0): void {
-    this.chatSuscribir(id, afterSeq)
-  }
-  async chatHistoryBefore(id: string, beforeSeq: number, limit?: number): Promise<ChatHistoryPage> {
-    this.#requireCapability('backward-chat-pagination')
-    const result = await this.#request({ t: 'chat-history-before', id, beforeSeq, ...(limit ? { limit } : {}) })
-    if (result?.type !== 'chat-history-page' || result.id !== id) {
-      throw new Error('respuesta chat-history-page ausente o inválida')
-    }
-    if (result.eventos.length !== result.secuencias.length) {
-      throw new Error('la página histórica no correlaciona eventos y secuencias')
-    }
-    let expected = result.beforeSeq
-    for (const seq of result.secuencias) {
-      if (seq !== expected || seq >= beforeSeq) throw new Error('la página histórica contiene una secuencia inválida')
-      expected++
-    }
-    if (result.secuencias.length > 0 && result.secuencias.at(-1) !== beforeSeq - 1) {
-      throw new Error('la página histórica no termina en el cursor solicitado')
-    }
-    if (result.hasOlder !== result.beforeSeq > 1) {
-      throw new Error('la página histórica contiene un indicador hasOlder incoherente')
-    }
-    return result
-  }
-  async chatAprobar(id: string, aprobacionId: string, permitir: boolean, razon: string | null): Promise<void> {
-    await this.#request({ t: 'chat-aprobar', id, aprobacionId, permitir, razon })
-  }
-  async chatResponder(id: string, preguntaId: string, respuesta: string): Promise<void> {
-    await this.#request({ t: 'chat-responder', id, preguntaId, respuesta })
-  }
-  chatDetener(id: string): void {
-    this.#send({ t: 'chat-detener', id })
-  }
-  chatRenombrar(id: string, name: string | null): void {
-    this.#send({ t: 'chat-renombrar', id, name })
-  }
-  async chatBorrar(id: string): Promise<void> {
-    await this.#request({ t: 'chat-borrar', id })
-    this.chatDesuscribir(id)
-  }
-
   input(id: string, data: string): void {
     this.#writeData(id, Buffer.from(data, 'utf8'))
   }
@@ -1069,6 +729,11 @@ export class DaemonClient {
     this.#routinesListeners.add(cb)
     return () => this.#routinesListeners.delete(cb)
   }
+  /** Los encargos con sus intentos, todos, en cada cambio. Nunca avisa si el daemon no negoció `attempts`. */
+  onAttempts(cb: (encargos: EncargoVista[]) => void): () => void {
+    this.#attemptsListeners.add(cb)
+    return () => this.#attemptsListeners.delete(cb)
+  }
   onAttached(cb: (id: string, snapshot: string) => void): () => void {
     this.#attachedListeners.add(cb)
     return () => this.#attachedListeners.delete(cb)
@@ -1080,24 +745,6 @@ export class DaemonClient {
   onStatus(cb: (status: ConnectionStatus) => void): () => void {
     this.#statusListeners.add(cb)
     return () => this.#statusListeners.delete(cb)
-  }
-  onChats(cb: (chats: ChatInfo[]) => void): () => void {
-    this.#chatsListeners.add(cb)
-    return () => this.#chatsListeners.delete(cb)
-  }
-  onChatEvent(cb: (id: string, evento: ChatEvent, seq: number | null) => void): () => void {
-    this.#chatEventListeners.add(cb)
-    return () => this.#chatEventListeners.delete(cb)
-  }
-  onChatTranscript(
-    cb: (id: string, eventos: ChatEvent[], startSeq: number, nextSeq: number, truncated: boolean) => void,
-  ): () => void {
-    this.#chatTranscriptListeners.add(cb)
-    return () => this.#chatTranscriptListeners.delete(cb)
-  }
-  onChatTranscriptError(cb: (id: string, error: Error) => void): () => void {
-    this.#chatTranscriptErrorListeners.add(cb)
-    return () => this.#chatTranscriptErrorListeners.delete(cb)
   }
   onError(cb: (error: Error) => void): () => void {
     this.#errorListeners.add(cb)
@@ -1129,7 +776,6 @@ export class DaemonClient {
       )
     }
     return new Promise<ResponseResult>((resolve, reject) => {
-      const timeoutMs = this.#timeoutFor(command)
       const timer = setTimeout(() => {
         this.#pendingRequests.delete(id)
         reject(
@@ -1139,7 +785,7 @@ export class DaemonClient {
             false,
           ),
         )
-      }, timeoutMs)
+      }, this.#requestTimeoutMs)
       timer.unref?.()
       this.#pendingRequests.set(id, { timer, resolve, reject })
       if (!this.#writer!.enqueue(frame)) {
@@ -1157,40 +803,6 @@ export class DaemonClient {
     } catch (error) {
       this.#emitError(
         new DaemonRequestError(error instanceof Error ? error.message : String(error), 'OVERLOADED', false),
-      )
-    }
-  }
-
-  #timeoutFor(command: ClientCommand): number {
-    return command.t === 'chat-create' ||
-      command.t === 'chat-borrar' ||
-      command.t === 'chat-abrir' ||
-      command.t === 'chat-subscribe' ||
-      command.t === 'runtime-probe' ||
-      command.t === 'worktree-source-inspect' ||
-      command.t === 'worktree-source-init' ||
-      command.t === 'worktree-diff' ||
-      command.t === 'chat-input'
-      ? this.#longRequestTimeoutMs
-      : this.#requestTimeoutMs
-  }
-
-  #requireWorktreeReviewMinor(): void {
-    if (this.#daemonProtocolMinor < 4) {
-      throw new DaemonRequestError(
-        'el daemon persistente no soporta revisión versionada de worktrees',
-        'UNSUPPORTED_CAPABILITY',
-        false,
-      )
-    }
-  }
-
-  #requireWorktreeSourceInitMinor(): void {
-    if (this.#daemonProtocolMinor < 5) {
-      throw new DaemonRequestError(
-        'el daemon persistente no soporta inicialización explícita de repositorios',
-        'UNSUPPORTED_CAPABILITY',
-        false,
       )
     }
   }
@@ -1242,17 +854,11 @@ export class DaemonClient {
         const capabilities = new Set(message.capabilities)
         const incompatible =
           !capabilities.has('request-response') ||
-          !capabilities.has('sequenced-chat-replay') ||
-          (capabilities.has('chat-subscriptions') && !capabilities.has('sequenced-chat-replay')) ||
-          (capabilities.has('backward-chat-pagination') && !capabilities.has('chat-subscriptions')) ||
-          (capabilities.has('ephemeral-chat-deltas') && !capabilities.has('sequenced-chat-replay')) ||
-          (capabilities.has('managed-worktrees') && !capabilities.has('agent-runtimes')) ||
           (capabilities.has('authoritative-ui-commands') && message.protocol.minor < 6) ||
-          (capabilities.has('legacy-quarantine-maintenance') && message.protocol.minor < 7) ||
           (capabilities.has('session-attention') && message.protocol.minor < 8) ||
           (capabilities.has('routines') && message.protocol.minor < 13) ||
-          (capabilities.has('managed-worktree-review') &&
-            (!capabilities.has('managed-worktrees') || !capabilities.has('agent-runtimes')))
+          (capabilities.has('attempts') && message.protocol.minor < MINOR_INTENTOS) ||
+          (capabilities.has('desk') && message.protocol.minor < MINOR_MESA)
         if (incompatible) {
           this.#reconnectBlocked = true
           this.#rejectHandshake(socket, new Error('el daemon negoció un conjunto incoherente de capabilities'))
@@ -1335,6 +941,12 @@ export class DaemonClient {
       }
       const { rutinas, bandeja } = message
       for (const listener of this.#routinesListeners) listener({ rutinas, bandeja })
+    } else if (message.t === 'attempts') {
+      if (!this.#daemonCapabilities.has('attempts')) {
+        this.#protocolViolation(this.#socket, new Error('el daemon emitió intentos sin negociarlos'))
+        return
+      }
+      for (const listener of this.#attemptsListeners) listener(message.encargos)
     } else if (message.t === 'attached') {
       const lifecycle = this.#ptyLifecycles.get(message.id)
       if (lifecycle !== undefined && !lifecycle.awaitingSnapshot) {
@@ -1381,227 +993,13 @@ export class DaemonClient {
       } catch (error) {
         this.#protocolViolation(this.#socket, error)
       }
-    } else if (message.t === 'chats') {
-      try {
-        const chats = this.#chatLists.inline(message.chats)
-        for (const listener of this.#chatsListeners) listener(chats)
-      } catch (error) {
-        this.#failChatList(error)
-      }
-    } else if (message.t === 'chats-page') {
-      try {
-        const chats = this.#chatLists.accept(message)
-        if (chats) for (const listener of this.#chatsListeners) listener(chats)
-      } catch (error) {
-        this.#failChatList(error)
-      }
-    } else if (message.t === 'chat-list-error') {
-      this.#chatLists.clear()
-      this.#emitError(new DaemonRequestError(message.message, message.code, message.retryable))
-    } else if (message.t === 'chat-delta') {
-      if (!this.#daemonCapabilities.has('ephemeral-chat-deltas')) {
-        this.#protocolViolation(this.#socket, new Error('el daemon emitió deltas efímeros sin negociarlos'))
-        return
-      }
-      if (!this.#acceptChatNotification(message.id, message.subscriptionId)) return
-      if (this.#transcriptLoads.has(message.id)) return
-      if (message.subscriptionId === undefined) {
-        const owner = this.#legacyWire
-        if (owner === undefined || !this.#isCurrentChatSubscription(message.id, null, owner.generation)) return
-      }
-      for (const listener of this.#chatEventListeners) listener(message.id, message.evento, null)
-    } else if (message.t === 'chat-event') {
-      if (!this.#acceptChatNotification(message.id, message.subscriptionId)) return
-      const load = this.#transcriptLoads.get(message.id)
-      if (load !== undefined && load.subscriptionId === (message.subscriptionId ?? null)) {
-        if (!this.#bufferTranscriptEvent(message.id, load, message.seq, message.evento)) return
-      } else {
-        if (message.subscriptionId === undefined) {
-          const owner = this.#legacyWire
-          if (owner === undefined || !this.#isCurrentChatSubscription(message.id, null, owner.generation)) return
-        }
-        for (const listener of this.#chatEventListeners) listener(message.id, message.evento, message.seq)
-      }
-    } else if (message.t === 'chat-tail') {
-      if (!this.#daemonCapabilities.has('backward-chat-pagination')) {
-        this.#protocolViolation(this.#socket, new Error('el daemon emitió un tail sin negociarlo'))
-        return
-      }
-      if (!this.#acceptChatNotification(message.id, message.subscriptionId)) return
-      const load = this.#transcriptLoads.get(message.id)
-      if (!load || !load.tail || load.subscriptionId !== message.subscriptionId) return
-      if (
-        message.eventos.length !== message.secuencias.length ||
-        (message.eventos.length === 0 && message.throughSeq !== 0) ||
-        (message.eventos.length > 0 && message.secuencias.at(-1) !== message.throughSeq)
-      ) {
-        this.#failTranscriptLoad(message.id, 'el tail no coincide con su high-watermark', 'INVALID_MESSAGE')
-        return
-      }
-      const firstSeq = message.secuencias[0]
-      if (firstSeq !== undefined) {
-        load.startSeq = firstSeq - 1
-        load.expectedSeq = firstSeq
-      }
-      let previous = load.startSeq
-      for (const [index, event] of message.eventos.entries()) {
-        const seq = message.secuencias[index]
-        if (seq === undefined || seq !== previous + 1 || seq > message.throughSeq) {
-          this.#failTranscriptLoad(message.id, 'el tail contiene una secuencia inválida', 'INVALID_MESSAGE')
-          return
-        }
-        previous = seq
-        load.expectedSeq = seq + 1
-        if (!this.#bufferTranscriptEvent(message.id, load, seq, event)) return
-      }
-      load.pageCursor = message.throughSeq
-      load.truncated = message.hasOlder
-      this.#transcriptLoads.delete(message.id)
-      const events = [...load.entries.entries()].sort(([a], [b]) => a - b).map(([, entry]) => entry.event)
-      for (const listener of this.#chatTranscriptListeners) {
-        listener(message.id, events, load.startSeq, message.throughSeq, message.hasOlder)
-      }
-    } else if (message.t === 'chat-transcript') {
-      if (!this.#acceptChatNotification(message.id, message.subscriptionId)) return
-      const load = this.#transcriptLoads.get(message.id)
-      if (!load || load.subscriptionId !== (message.subscriptionId ?? null)) return
-      let pageSeq = load.pageCursor
-      for (const [index, event] of message.eventos.entries()) {
-        const seq = message.secuencias[index]
-        if (seq === undefined || seq !== load.expectedSeq || seq <= pageSeq || seq > message.nextSeq) {
-          this.#failTranscriptLoad(
-            message.id,
-            'el daemon devolvió una página de transcript fuera de orden',
-            'INVALID_MESSAGE',
-          )
-          return
-        }
-        pageSeq = seq
-        load.expectedSeq++
-        if (!this.#bufferTranscriptEvent(message.id, load, seq, event)) return
-      }
-      if (!this.#transcriptLoads.has(message.id)) return
-      if (
-        message.nextSeq !== pageSeq ||
-        message.nextSeq < load.pageCursor ||
-        (message.hasMore && message.nextSeq <= load.pageCursor)
-      ) {
-        this.#failTranscriptLoad(
-          message.id,
-          'el cursor del transcript no coincide con los eventos entregados',
-          'INVALID_MESSAGE',
-        )
-        return
-      }
-      load.pageCursor = message.nextSeq
-      if (message.hasMore) {
-        if (load.subscriptionId === null) {
-          const requestedCursor = load.pageCursor
-          void this.#request({ t: 'chat-abrir', id: message.id, afterSeq: requestedCursor }).then(
-            () => {
-              const owner = this.#legacyWire
-              if (
-                owner?.generation === load.generation &&
-                owner.replaying &&
-                this.#transcriptLoads.get(message.id) === load &&
-                load.pageCursor === requestedCursor
-              ) {
-                this.#failTranscriptLoad(
-                  message.id,
-                  'el daemon cerró chat-abrir sin entregar la página esperada',
-                  'INVALID_MESSAGE',
-                )
-              }
-            },
-            (error: unknown) => {
-              const owner = this.#legacyWire
-              if (owner?.generation !== load.generation || !owner.replaying) return
-              this.#failTranscriptLoad(
-                message.id,
-                error instanceof Error ? error.message : String(error),
-                error instanceof DaemonRequestError ? error.code : 'INTERNAL_ERROR',
-              )
-            },
-          )
-        }
-        return
-      }
-      const ordered = [...load.entries.entries()].sort(([a], [b]) => a - b)
-      if (load.expectedSeq !== load.pageCursor + 1) {
-        this.#failTranscriptLoad(message.id, 'el transcript contiene un hueco de secuencia', 'INVALID_MESSAGE')
-        return
-      }
-      this.#transcriptLoads.delete(message.id)
-      const events = ordered.map(([, entry]) => entry.event)
-      if (load.subscriptionId !== null || this.#isCurrentChatSubscription(message.id, null, load.generation)) {
-        for (const listener of this.#chatTranscriptListeners) {
-          listener(message.id, events, load.startSeq, load.pageCursor, load.truncated)
-        }
-      }
-      if (load.subscriptionId === null && this.#legacyWire?.generation === load.generation) {
-        this.#finishLegacyReplay(this.#legacyWire)
-      }
     }
-  }
-
-  #bufferTranscriptEvent(id: string, load: TranscriptLoad, seq: number, event: ChatEvent): boolean {
-    const serialized = JSON.stringify(event)
-    const serializedBytes = Buffer.byteLength(serialized, 'utf8')
-    const previous = load.entries.get(seq)
-    if (previous !== undefined) {
-      if (JSON.stringify(previous.event) !== serialized) {
-        this.#failTranscriptLoad(id, `el daemon entregó dos payloads distintos para seq ${seq}`, 'INVALID_MESSAGE')
-        return false
-      }
-      return true
-    }
-    const separatorBytes = load.entries.size > 0 ? 1 : 0
-    load.bytes += serializedBytes + separatorBytes
-    load.entries.set(seq, { event, bytes: serializedBytes })
-    load.order.push(seq)
-
-    while (load.bytes > MAX_TRANSCRIPT_WINDOW_BYTES || load.entries.size > MAX_BUFFERED_TRANSCRIPT_EVENTS) {
-      const evictedSeq = load.order[load.orderHead++]
-      if (evictedSeq === undefined) break
-      const evicted = load.entries.get(evictedSeq)
-      if (evicted === undefined) continue
-      const hadMultipleEntries = load.entries.size > 1
-      load.entries.delete(evictedSeq)
-      load.bytes -= evicted.bytes + (hadMultipleEntries ? 1 : 0)
-      load.truncated = true
-    }
-    if (load.orderHead >= 4_096 && load.orderHead * 2 >= load.order.length) {
-      load.order = load.order.slice(load.orderHead)
-      load.orderHead = 0
-    }
-    return true
-  }
-
-  #failTranscriptLoad(id: string, message: string, code: DaemonRequestErrorCode = 'OVERLOADED'): void {
-    const load = this.#transcriptLoads.get(id)
-    const legacyOwner =
-      load?.subscriptionId === null && this.#legacyWire?.generation === load.generation ? this.#legacyWire : undefined
-    this.chatDesuscribir(id)
-    this.#transcriptLoads.delete(id)
-    const error = new DaemonRequestError(message, code, false)
-    for (const listener of this.#chatTranscriptErrorListeners) listener(id, error)
-    this.#emitError(error)
-    if (legacyOwner !== undefined) this.#finishLegacyReplay(legacyOwner)
-  }
-
-  #failChatList(reason: unknown): void {
-    this.#chatLists.clear()
-    const error =
-      reason instanceof ChatListAssemblyError
-        ? new DaemonRequestError(reason.message, reason.code, false)
-        : new DaemonRequestError(reason instanceof Error ? reason.message : String(reason), 'INVALID_MESSAGE', false)
-    this.#emitError(error)
   }
 
   #failSessionList(reason: unknown): void {
     this.#sessionLists.clear()
     const error =
-      reason instanceof ChatListAssemblyError
+      reason instanceof SessionListAssemblyError
         ? new DaemonRequestError(reason.message, reason.code, false)
         : new DaemonRequestError(reason instanceof Error ? reason.message : String(reason), 'INVALID_MESSAGE', false)
     this.#emitError(error)
@@ -1670,93 +1068,6 @@ export class DaemonClient {
     if (!this.#daemonCapabilities.has(capability)) {
       throw new DaemonRequestError(`el daemon no negoció la capability ${capability}`, 'UNSUPPORTED_CAPABILITY', false)
     }
-  }
-
-  #newTranscriptLoad(
-    subscriptionId: string | null,
-    generation: string,
-    afterSeq: number,
-    tail = false,
-  ): TranscriptLoad {
-    return {
-      subscriptionId,
-      generation,
-      entries: new Map(),
-      order: [],
-      orderHead: 0,
-      bytes: 2,
-      startSeq: afterSeq,
-      pageCursor: afterSeq,
-      expectedSeq: afterSeq + 1,
-      truncated: false,
-      tail,
-    }
-  }
-
-  #startPendingLegacyOpen(): void {
-    if (this.#legacyWire?.replaying) return
-    const pending = this.#pendingLegacyOpen
-    if (pending === undefined) return
-    this.#pendingLegacyOpen = undefined
-    this.#legacyWire = pending
-    this.#transcriptLoads.set(pending.chatId, this.#newTranscriptLoad(null, pending.generation, pending.afterSeq))
-    void this.#request({ t: 'chat-abrir', id: pending.chatId, afterSeq: pending.afterSeq }).then(
-      () => {
-        const load = this.#transcriptLoads.get(pending.chatId)
-        if (
-          this.#legacyWire?.generation === pending.generation &&
-          this.#legacyWire.replaying &&
-          load?.generation === pending.generation &&
-          load.pageCursor === pending.afterSeq
-        ) {
-          this.#failTranscriptLoad(
-            pending.chatId,
-            'el daemon cerró chat-abrir sin entregar la página esperada',
-            'INVALID_MESSAGE',
-          )
-        }
-      },
-      (error: unknown) => {
-        if (this.#legacyWire?.generation !== pending.generation || !this.#legacyWire.replaying) return
-        this.#failTranscriptLoad(
-          pending.chatId,
-          error instanceof Error ? error.message : String(error),
-          error instanceof DaemonRequestError ? error.code : 'INTERNAL_ERROR',
-        )
-      },
-    )
-  }
-
-  #finishLegacyReplay(owner: LegacyOpen): void {
-    if (this.#legacyWire?.generation !== owner.generation) return
-    this.#legacyWire.replaying = false
-    this.#startPendingLegacyOpen()
-  }
-
-  #isCurrentChatSubscription(chatId: string, subscriptionId: string | null, generation?: string): boolean {
-    return (
-      this.#chatSubscription?.chatId === chatId &&
-      this.#chatSubscription.subscriptionId === subscriptionId &&
-      (generation === undefined || this.#chatSubscription.generation === generation)
-    )
-  }
-
-  #acceptChatNotification(chatId: string, subscriptionId: string | undefined): boolean {
-    if (this.#daemonCapabilities.has('chat-subscriptions')) {
-      if (subscriptionId === undefined) {
-        this.#protocolViolation(this.#socket, new Error('el daemon omitió subscriptionId tras negociar suscripciones'))
-        return false
-      }
-      return this.#isCurrentChatSubscription(chatId, subscriptionId)
-    }
-    if (!this.#daemonCapabilities.has('sequenced-chat-replay') || subscriptionId !== undefined) {
-      this.#protocolViolation(
-        this.#socket,
-        new Error('el daemon emitió un evento incompatible con el replay negociado'),
-      )
-      return false
-    }
-    return this.#legacyWire?.chatId === chatId
   }
 
   #resolveHandshake(socket: Socket): void {

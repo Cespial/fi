@@ -75,10 +75,12 @@ describe('importesDeValorDeLaRaiz', () => {
   })
 
   it('no marca las importaciones de solo tipos', () => {
-    expect(importesDeValorDeLaRaiz("import type { ChatEvent } from '@estacion/protocol'")).toEqual([])
-    expect(importesDeValorDeLaRaiz("import type ChatEvent from '@estacion/protocol'")).toEqual([])
-    expect(importesDeValorDeLaRaiz("import { type ChatEvent, type ChatInfo } from '@estacion/protocol'")).toEqual([])
-    expect(importesDeValorDeLaRaiz("export type { ChatEvent } from '@estacion/protocol'")).toEqual([])
+    expect(importesDeValorDeLaRaiz("import type { SessionInfo } from '@estacion/protocol'")).toEqual([])
+    expect(importesDeValorDeLaRaiz("import type SessionInfo from '@estacion/protocol'")).toEqual([])
+    expect(
+      importesDeValorDeLaRaiz("import { type SessionInfo, type SessionAttention } from '@estacion/protocol'"),
+    ).toEqual([])
+    expect(importesDeValorDeLaRaiz("export type { SessionInfo } from '@estacion/protocol'")).toEqual([])
   })
 
   it('no marca el subcamino seguro', () => {
@@ -96,7 +98,7 @@ describe('importesDeValorDeLaRaiz', () => {
 
   it('reconoce una cláusula repartida en varias líneas', () => {
     expect(importesDeValorDeLaRaiz("import {\n  LINEAS_DE_SCROLLBACK,\n} from '@estacion/protocol'")).toHaveLength(1)
-    expect(importesDeValorDeLaRaiz("import type {\n  ChatEvent,\n} from '@estacion/protocol'")).toEqual([])
+    expect(importesDeValorDeLaRaiz("import type {\n  SessionInfo,\n} from '@estacion/protocol'")).toEqual([])
   })
 })
 

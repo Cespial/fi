@@ -1,14 +1,12 @@
-import { execFile, spawn } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
 import { connect } from 'node:net'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { promisify } from 'node:util'
 import { findPackagedApp, packagedPaths } from './packaging-paths.mjs'
 
 const STARTUP_TIMEOUT_MS = 15_000
 const MESSAGE_TIMEOUT_MS = 5_000
-const execFileAsync = promisify(execFile)
 
 function encodeControl(message) {
   const body = Buffer.from(JSON.stringify(message), 'utf8')
@@ -108,31 +106,7 @@ Object.assign(smokeEnvironment, {
   PATH: '/usr/bin:/bin',
   ELECTRON_RUN_AS_NODE: '1',
   ESTACION_USER_DATA_DIR: userData,
-  ESTACION_CODEX_EXECUTABLE: paths.codexExecutable,
 })
-
-try {
-  const { stdout: claudeHelperProbe } = await execFileAsync(paths.executable, [paths.claudeHelperEntry, '--probe'], {
-    env: smokeEnvironment,
-    timeout: 20_000,
-    maxBuffer: 64 * 1024,
-  })
-  const helperFrame = JSON.parse(claudeHelperProbe.trim())
-  if (helperFrame.v !== 1 || helperFrame.t !== 'ready' || helperFrame.sdkVersion !== '0.3.227') {
-    throw new Error('el helper empaquetado de Claude no completó su handshake aislado')
-  }
-
-  const { stdout: codexVersion } = await execFileAsync(paths.codexExecutable, ['--version'], {
-    env: smokeEnvironment,
-    timeout: 20_000,
-  })
-  if (codexVersion.trim() !== 'codex-cli 0.149.0') {
-    throw new Error(`versión Codex empaquetada inesperada: ${codexVersion.trim()}`)
-  }
-} catch (error) {
-  await rm(temporaryHome, { recursive: true, force: true })
-  throw error
-}
 
 const child = spawn(paths.executable, [paths.daemonEntry], {
   env: smokeEnvironment,
@@ -184,9 +158,7 @@ try {
   socket.write(encodeControl({ t: 'request', id: 'smoke-kill', command: { t: 'kill', id: sessionId } }))
   await nextMessage((message) => message.t === 'sessions' && message.sessions?.length === 0, 'cierre de la PTY')
 
-  console.log(
-    `smoke válido: helper Claude 0.3.227 cerró limpio; termd abrió y cerró una PTY (${sessionId}); Codex 0.149.0 incluido`,
-  )
+  console.log(`smoke válido: termd abrió y cerró una PTY (${sessionId})`)
 } catch (error) {
   const diagnostics = [standardOutput && `stdout:\n${standardOutput}`, standardError && `stderr:\n${standardError}`]
     .filter(Boolean)

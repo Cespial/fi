@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { concatenar } from '../src/renderer/cola-salida.js'
+import { concatenar } from '../src/main/cola-salida.js'
 
 describe('concatenar', () => {
   it('devuelve un buffer vacío sin chunks', () => {

@@ -2,21 +2,25 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { FitAddon } from '@xterm/addon-fit'
 import { SearchAddon } from '@xterm/addon-search'
 import { WebglAddon } from '@xterm/addon-webgl'
+import { UnicodeGraphemesAddon } from '@xterm/addon-unicode-graphemes'
 import { WebLinksAddon } from '@xterm/addon-web-links'
 import { Terminal, type ITheme } from '@xterm/xterm'
+import { ofrecerAcceso } from './acceso-terminal.js'
 import { alRecibirAccion } from './acciones.js'
+import { pintarEntreFotogramas } from './salida-sincronizada.js'
 import { citar } from './agentes.js'
 import { bytesDeBinario } from './binario.js'
 import { anotarLineaEnviada, esIntacta, leerBloques, publicarBloques } from './bloques-store.js'
 import { empezoAqui, trasDialogoNativo } from './guardia-teclas.js'
 import { crearInsercion, recibirDictado, trasElDictado } from './insertar-dictado.js'
 import { instalarBloques, type PintorBloques } from './pintor-bloques.js'
-import type { SalidaPedida } from './salida-terminal.js'
+import { leerFilas, type SalidaPedida } from './salida-terminal.js'
 import { crearFiltroSoloLectura } from './solo-lectura.js'
 import { leerDecoracionesBusqueda, leerTemaXterm, observarTema } from './tema-xterm.js'
 import { LINEAS_DE_SCROLLBACK } from '@estacion/protocol/terminal'
 import { BarraBusqueda } from './BarraBusqueda.js'
 import { esUrlSegura } from '../shared/url-segura.js'
+import { destinoQueNoDice } from '../shared/enlaces.js'
 import { motivoPegadoRechazado, pegarConConfirmacion } from '../shared/pegado-seguro.js'
 
 const REDUCIR_MOVIMIENTO = '(prefers-reduced-motion: reduce)'
@@ -60,6 +64,8 @@ interface Props {
   medida?: string
   /** Se pidió copiar la salida de un comando. */
   onCopiarSalida?: (salida: SalidaPedida) => void
+  /** A dónde lleva de verdad el enlace bajo el ratón, si su texto no lo dice; `null` al salir de él. */
+  onEnlace?: (destino: string | null) => void
 }
 
 /**
@@ -87,6 +93,34 @@ function pegarEnTerminal(term: Terminal, texto: string): void {
 /** Un ancestro oculto también cuenta: ahí no hay medidas, y ajustar mandaría al proceso una rejilla mínima. */
 const estaOculta = (wrap: HTMLElement | null) => wrap === null || wrap.closest('[hidden]') !== null
 
+const SOLTAR_LIENZO_MS = 30_000
+
+/** El fallback de xterm es su renderizador DOM: funciona, pero conviene saber que estamos en él. */
+function ponerLienzo(term: Terminal, alPerderlo: () => void): WebglAddon | null {
+  try {
+    const webgl = new WebglAddon()
+    // Sin esto, perder el contexto WebGL deja la pantalla negra para siempre.
+    webgl.onContextLoss(() => {
+      webgl.dispose()
+      alPerderlo()
+    })
+    term.loadAddon(webgl)
+    return webgl
+  } catch (error) {
+    console.warn('WebGL no disponible; usando renderizador DOM', error)
+    return null
+  }
+}
+
+/** xterm quita el canvas, pero su memoria gráfica espera al recolector, que en reposo puede no pasar nunca. */
+function quitarLienzo(term: Terminal, webgl: WebglAddon): void {
+  const lienzos = [...(term.element?.querySelectorAll('canvas') ?? [])]
+  webgl.dispose()
+  for (const lienzo of lienzos) {
+    if (!lienzo.isConnected) lienzo.getContext('webgl2')?.getExtension('WEBGL_lose_context')?.loseContext()
+  }
+}
+
 export function TerminalView({
   sessionId,
   visible,
@@ -98,10 +132,12 @@ export function TerminalView({
   retieneTeclas,
   medida,
   onCopiarSalida,
+  onEnlace,
 }: Props) {
   const wrapRef = useRef<HTMLDivElement>(null)
   const hostRef = useRef<HTMLDivElement>(null)
   const termRef = useRef<Terminal>(null)
+  const webglRef = useRef<WebglAddon | null>(null)
   const fitRef = useRef<FitAddon>(null)
   const searchRef = useRef<SearchAddon>(null)
   const bloquesRef = useRef<PintorBloques>(null)
@@ -118,8 +154,18 @@ export function TerminalView({
   useEffect(() => {
     copiarRef.current = copiarAlSeleccionar
   }, [copiarAlSeleccionar])
+  const enlaceRef = useRef(onEnlace)
+  useEffect(() => {
+    enlaceRef.current = onEnlace
+  }, [onEnlace])
   /** Si ahora mismo no puede salir nada del usuario hacia el proceso. */
   const cerradaRef = useRef(() => soloLectura)
+  /** La selección o, si no hay, la salida del último comando. */
+  const elegidoRef = useRef((): SalidaPedida => {
+    const texto = termRef.current?.getSelection() ?? ''
+    if (texto === '') return bloquesRef.current?.salida() ?? null
+    return { texto, lineas: texto.split('\n').length, recortada: false }
+  })
   const pegar = (term: Terminal, texto: string) => {
     if (!cerradaRef.current()) pegarEnTerminal(term, texto)
   }
@@ -182,6 +228,8 @@ export function TerminalView({
       // color. El default de xterm la saltaba al color brillante.
       drawBoldTextInBrightColors: false,
       allowProposedApi: true,
+      // Solo contestar qué tamaño tiene; mover o cambiar la ventana sigue negado.
+      windowOptions: { getWinSizePixels: true, getCellSizePixels: true, getWinSizeChars: true },
       // Más abajo se reemplaza con el valor autoritativo de Electron y sigue
       // sus cambios en vivo. Durante esa consulta breve el fallback inclusivo
       // es `true`: un fallo IPC no debe volver invisible el terminal al lector.
@@ -196,6 +244,13 @@ export function TerminalView({
       // window.open(), creando una BrowserWindow privilegiada en Electron.
       linkHandler: {
         activate: (_evento, uri) => abrirLink(uri),
+        // Un enlace OSC 8 puede decir una dirección y llevar a otra.
+        hover: (_evento, uri, { start, end }) => {
+          const linea = term.buffer.active.getLine(start.y - 1)
+          const dice = start.y === end.y ? linea?.translateToString(false, start.x - 1, end.x) : undefined
+          enlaceRef.current?.(destinoQueNoDice(uri, dice ?? ''))
+        },
+        leave: () => enlaceRef.current?.(null),
         allowNonHttpProtocols: false,
       },
     })
@@ -221,6 +276,8 @@ export function TerminalView({
       })
     const fit = new FitAddon()
     term.loadAddon(fit)
+    // Un emoji ocupa dos columnas, como lo cuentan las TUI. El daemon carga lo mismo.
+    term.loadAddon(new UnicodeGraphemesAddon())
     const search = new SearchAddon()
     term.loadAddon(search)
     searchRef.current = search
@@ -228,16 +285,7 @@ export function TerminalView({
       setResultados({ indice: resultIndex, total: resultCount })
     })
     term.open(host)
-    try {
-      const webgl = new WebglAddon()
-      // Sin esto, perder el contexto WebGL deja la pantalla negra para siempre.
-      webgl.onContextLoss(() => webgl.dispose())
-      term.loadAddon(webgl)
-    } catch (error) {
-      // El fallback de xterm es el renderizador DOM (no canvas): funciona,
-      // pero conviene saber que estamos en él.
-      console.warn('WebGL no disponible; usando renderizador DOM', error)
-    }
+    webglRef.current = ponerLienzo(term, () => (webglRef.current = null))
     term.loadAddon(new WebLinksAddon((_evento, uri) => abrirLink(uri)))
 
     // Copy-on-select, el default de Ghostty: seleccionar ya copia, sin Cmd+C.
@@ -261,6 +309,7 @@ export function TerminalView({
 
     const bloques = instalarBloques(term, host, (estado) => publicarBloques(sessionId, estado), leerBloques(sessionId))
     bloquesRef.current = bloques
+    const offFotogramas = pintarEntreFotogramas(term)
     const offPantalla = term.buffer.onBufferChange((activa) => {
       wrapRef.current?.classList.toggle('en-alterna', activa.type === 'alternate')
     })
@@ -272,8 +321,16 @@ export function TerminalView({
     }
     movimientoReducido?.addEventListener('change', onMovimiento)
 
+    let ultimaSalida = performance.now()
+    const offAcceso = ofrecerAcceso(sessionId, {
+      admitePegado: () => term.modes.bracketedPasteMode,
+      quietaHace: () => performance.now() - ultimaSalida,
+      pantalla: () => leerFilas(term.buffer.active, term.buffer.active.baseY, term.buffer.active.baseY + term.rows, 0),
+      elegido: () => elegidoRef.current(),
+    })
     const offOutput = window.estacion.onOutput((id, generation, sequence, data) => {
       if (id !== sessionId) return
+      ultimaSalida = performance.now()
       // El callback es el crédito: main no cruza el siguiente chunk por
       // Electron hasta que xterm terminó de parsear este. Confirmar antes de
       // aquí volvería a convertir el socket acotado en una cola sin límite.
@@ -430,8 +487,10 @@ export function TerminalView({
 
     return () => {
       disposed = true
+      enlaceRef.current?.(null)
       insercion.vaciar()
       offDictado()
+      offAcceso()
       window.removeEventListener('resize', onResize)
       host.removeEventListener('contextmenu', onContextMenu)
       host.removeEventListener('paste', onPaste, true)
@@ -449,6 +508,7 @@ export function TerminalView({
       offResultados.dispose()
       offSeleccion.dispose()
       offPantalla.dispose()
+      offFotogramas()
       offTema()
       movimientoReducido?.removeEventListener('change', onMovimiento)
       bloques.dispose()
@@ -480,9 +540,11 @@ export function TerminalView({
     const fit = fitRef.current
     if (!term || !fit) return
     const { cols, rows } = term
+    const sinLienzo = webglRef.current === null
+    if (sinLienzo) webglRef.current = ponerLienzo(term, () => (webglRef.current = null))
     fit.fit()
     if (attachedRef.current) {
-      if (term.cols !== cols || term.rows !== rows) {
+      if (sinLienzo || term.cols !== cols || term.rows !== rows) {
         // xterm sigue en pausa hasta que el navegador le avisa de que se ve:
         // mientras, enseñaría la rejilla de antes.
         const clases = wrapRef.current!.classList
@@ -499,6 +561,16 @@ export function TerminalView({
       attachedRef.current = true
       window.estacion.attach(sessionId, term.cols, term.rows)
     }
+  }, [visible, sessionId])
+
+  // El lienzo de una que no se ve gasta unos 60 MB de GPU. Volver pronto a ella no lo rehace.
+  useEffect(() => {
+    if (visible) return
+    const plazo = setTimeout(() => {
+      if (webglRef.current !== null && termRef.current !== null) quitarLienzo(termRef.current, webglRef.current)
+      webglRef.current = null
+    }, SOLTAR_LIENZO_MS)
+    return () => clearTimeout(plazo)
   }, [visible, sessionId])
 
   // Antes de pintar y no por el `resize` de la ventana: ese ajusta dentro de un
@@ -569,12 +641,7 @@ export function TerminalView({
       } else if (accion === 'comando-anterior' || accion === 'comando-siguiente') {
         bloquesRef.current?.saltar(accion === 'comando-anterior' ? 'anterior' : 'siguiente')
       } else if (accion === 'copiar-salida') {
-        const texto = termRef.current?.getSelection() ?? ''
-        onCopiarSalida?.(
-          texto === ''
-            ? (bloquesRef.current?.salida() ?? null)
-            : { texto, lineas: texto.split('\n').length, recortada: false },
-        )
+        onCopiarSalida?.(elegidoRef.current())
       } else if (accion === 'buscar') {
         setBuscando(true)
         // Ya abierta, vuelve a ella: es donde Esc la cierra.

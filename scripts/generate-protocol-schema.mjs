@@ -9,31 +9,11 @@ const check = process.argv.includes('--check')
 
 const source = `
 import { z } from 'zod'
-import { chatEventSchema, chatInfoSchema } from './packages/protocol/src/chat.ts'
 import { clientMessageSchema, serverMessageSchema } from './packages/protocol/src/messages.ts'
-import {
-  agentEventSchema,
-  agentItemSchema,
-  agentThreadSchema,
-  agentTurnSchema,
-  runtimeDescriptorSchema,
-  runtimeProbeSchema,
-} from './packages/protocol/src/runtime.ts'
-import { worktreeDiffReviewSchema, worktreeSourceInspectionSchema } from './packages/protocol/src/worktree.ts'
 
 const definitions = {
   'client-message': clientMessageSchema,
   'server-message': serverMessageSchema,
-  'chat-event': chatEventSchema,
-  'chat-info': chatInfoSchema,
-  'agent-event': agentEventSchema,
-  'agent-item': agentItemSchema,
-  'agent-thread': agentThreadSchema,
-  'agent-turn': agentTurnSchema,
-  'runtime-descriptor': runtimeDescriptorSchema,
-  'runtime-probe': runtimeProbeSchema,
-  'worktree-diff': worktreeDiffReviewSchema,
-  'worktree-source-inspection': worktreeSourceInspectionSchema,
 }
 
 export const schemas = Object.fromEntries(

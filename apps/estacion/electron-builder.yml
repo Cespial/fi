@@ -21,11 +21,11 @@ directories:
 files:
   - out/**
   - package.json
+  # Vite ya metió en `out` lo que se usa: las dependencias enteras serían 40 MB que nadie lee.
+  - '!node_modules/**'
 extraResources:
   - from: ../../packages/daemon/dist/termd.mjs
     to: daemon/termd.mjs
-  - from: ../../packages/daemon/dist/claude-helper.mjs
-    to: daemon/claude-helper.mjs
   - from: ../../packages/daemon/dist/fi-bucle.mjs
     to: daemon/fi-bucle.mjs
   - from: ../../node_modules/node-pty
@@ -35,22 +35,6 @@ extraResources:
       - LICENSE
       - lib/**
       - prebuilds/darwin-arm64/**
-  - from: ../../node_modules/@anthropic-ai/claude-agent-sdk
-    to: daemon/node_modules/@anthropic-ai/claude-agent-sdk
-    filter:
-      - '**/*'
-  - from: ../../node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64
-    to: daemon/node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64
-    filter:
-      - '**/*'
-  - from: ../../node_modules/@openai/codex
-    to: daemon/node_modules/@openai/codex
-    filter:
-      - '**/*'
-  - from: ../../node_modules/@openai/codex-darwin-arm64
-    to: daemon/node_modules/@openai/codex-darwin-arm64
-    filter:
-      - '**/*'
   # Fuera del asar, como todo lo que se ejecuta. Vacío si se compila sin el SDK de macOS 26: fi no ofrece dictar.
   - from: dictado/dist
     to: dictado

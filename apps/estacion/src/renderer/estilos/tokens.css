@@ -8,7 +8,6 @@
   --tenue: #a1a1a1; /* lo demás, y el anillo de foco */
   --borde: #2e2e2e; /* divisores */
   --borde-fuerte: #454545; /* las reglas de la franja inferior y los campos */
-  --velo: rgba(0, 0, 0, 0.55); /* ::backdrop del diálogo de cambios */
 
   --opacidad-sin-foco: 0.55; /* panel sin foco: su texto principal sigue en AA */
 
@@ -48,16 +47,8 @@
   --fuente-fi: ui-monospace, Menlo, monospace; /* la φ: Geist Mono no la trae y la de JetBrains Mono se lee como ψ */
   --t-11: 11px;
   --l-11: 14px; /* todo: terminal, barra, paleta y listas. La fila de la terminal mide lo mismo */
-  --t-12: 12px;
-  --t-13: 13px;
-  --t-14: 14px;
-  --l-14: 20px; /* solo el chat propio, oculto */
-  --t-16: 16px;
-  --t-20: 20px;
-  --l-20: 28px; /* título del borrador de chat */
   --peso-normal: 400;
   --peso-fuerte: 600; /* títulos de diálogo y la negrita de la terminal */
-  --tracking-titulo: -0.5px; /* solo en --t-20 */
 
   /* — Espaciado: escala de 4px — */
   --e-05: 2px;
@@ -75,7 +66,6 @@
   --alto-barra-estado: 28px;
   --media-fila: 7px; /* aire sobre y bajo una regla: juntos, una fila */
   --alto-fila: 28px;
-  --alto-control: 28px;
   --alto-minimo: 24px; /* objetivo mínimo de puntero (WCAG 2.5.8) */
 
   /* — Movimiento — */
@@ -83,7 +73,6 @@
   --dur-2: 160ms; /* aparición de fila, etiqueta, aviso */
   --dur-3: 200ms; /* paleta, diálogo, sidebar */
   --dur-progreso: 1200ms; /* bucle de .fi-progreso */
-  --dur-latido: 1400ms; /* bucle del punto de agente trabajando */
   --curva-salida: cubic-bezier(0.23, 1, 0.32, 1); /* todo lo que entra */
   --curva-entrada: cubic-bezier(0.4, 0, 1, 1); /* todo lo que sale */
   --curva-estandar: cubic-bezier(0.4, 0, 0.2, 1); /* cambios de estado en sitio */
@@ -98,7 +87,6 @@
   --tenue: #525252;
   --borde: #e0e0e0;
   --borde-fuerte: #c9c9c9;
-  --velo: rgba(24, 24, 24, 0.32);
 
   --opacidad-sin-foco: 0.6;
 

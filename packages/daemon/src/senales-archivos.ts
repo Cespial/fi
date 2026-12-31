@@ -39,7 +39,8 @@ export function citar(texto: string): string {
   return `'${texto.replaceAll("'", `'\\''`)}'`
 }
 
-function ajustesDeClaude(fiSenal: string): string {
+/** `tema`: el de fi. El que el usuario tenga puede ser para otra terminal, y sobre el fondo contrario no se lee. */
+function ajustesDeClaude(fiSenal: string, theme: 'dark' | 'light'): string {
   const hooks: Record<string, unknown[]> = {}
   for (const { hook, matcher, evento } of HOOKS) {
     const entrada = {
@@ -48,7 +49,7 @@ function ajustesDeClaude(fiSenal: string): string {
     }
     ;(hooks[hook] ??= []).push(entrada)
   }
-  return `${JSON.stringify({ hooks }, null, 2)}\n`
+  return `${JSON.stringify({ theme, hooks }, null, 2)}\n`
 }
 
 async function directorioPrivado(path: string): Promise<void> {
@@ -96,11 +97,14 @@ export async function escribirArchivosDeSenal(
   const entorno: Record<string, string> = { FI_CLAUDE_SETTINGS: '{}' }
   const fiSenal = join(dataDir, 'senales', 'fi-senal')
   const ajustes = join(dataDir, 'senales', 'claude-settings.json')
+  const ajustesClaro = join(dataDir, 'senales', 'claude-settings-claro.json')
   try {
     await directorioPrivado(dirname(fiSenal))
     await reemplazar(fiSenal, FI_SENAL, 0o755)
-    await reemplazar(ajustes, ajustesDeClaude(fiSenal), 0o600)
+    await reemplazar(ajustes, ajustesDeClaude(fiSenal, 'dark'), 0o600)
+    await reemplazar(ajustesClaro, ajustesDeClaude(fiSenal, 'light'), 0o600)
     entorno.FI_CLAUDE_SETTINGS = ajustes
+    entorno.FI_CLAUDE_SETTINGS_CLARO = ajustesClaro
   } catch (error) {
     console.warn(`termd: sin hooks de Claude (${(error as Error).message})`)
   }

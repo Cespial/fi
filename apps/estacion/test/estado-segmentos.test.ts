@@ -1,4 +1,4 @@
-import type { ChatInfo, SessionAttention, SessionInfo } from '@estacion/protocol'
+import type { SessionAttention, SessionInfo } from '@estacion/protocol'
 import { describe, expect, it, vi } from 'vitest'
 import type { EstadoBloques } from '../src/renderer/bloques-store.js'
 import { segmentosDeEstado, type ContextoEstado } from '../src/renderer/estado-segmentos.js'
@@ -22,25 +22,6 @@ function session(overrides: Partial<SessionInfo> = {}): SessionInfo {
   }
 }
 
-function chat(overrides: Partial<ChatInfo> = {}): ChatInfo {
-  return {
-    id: 'aaaaaaaaaaaaaaaa',
-    runtimeId: 'claude-agent-sdk',
-    profile: 'managed-safe',
-    sourceCwd: '/Users/test/proyecto',
-    cwd: '/Users/test/proyecto',
-    worktree: null,
-    titulo: 'Revisar',
-    name: null,
-    ultimoMensaje: '',
-    estado: 'waiting',
-    createdAt: 1,
-    ultimaActividad: 1,
-    sessionId: null,
-    ...overrides,
-  }
-}
-
 function bloques(ultimo: EstadoBloques['ultimo']): EstadoBloques {
   return { hayMarcas: true, enPrompt: true, ultimo, cerrados: 1 }
 }
@@ -50,7 +31,6 @@ function contexto(overrides: Partial<ContextoEstado> = {}): ContextoEstado {
     conexion: 'connected',
     home: '/Users/test',
     terminal: { session: session(), lanzamiento: null, bloques: null },
-    chat: null,
     onAbrirAgentes: vi.fn(),
     onCopiarRuta: vi.fn(),
     ...overrides,
@@ -254,12 +234,12 @@ describe('segmentosDeEstado: atención', () => {
     expect(segmento(conAtencion(cambios), 'estado')).toBeUndefined()
   })
 
-  it('cuenta las que te necesitan y lleva a la siguiente', () => {
-    const onSiguienteAtencion = vi.fn()
-    const ctx = contexto({ atencion: { necesitan: 2 }, onSiguienteAtencion })
-    expect(segmento(ctx, 'atencion')).toMatchObject({ texto: '2 te necesitan', titulo: 'Ir a la siguiente (⌘U)' })
+  it('cuenta las que te necesitan y las abre', () => {
+    const onAtencion = vi.fn()
+    const ctx = contexto({ atencion: { necesitan: 2 }, onAtencion })
+    expect(segmento(ctx, 'atencion')).toMatchObject({ texto: '2 te necesitan', titulo: 'Verlo en la mesa (⌘U)' })
     segmento(ctx, 'atencion')?.onClick?.()
-    expect(onSiguienteAtencion).toHaveBeenCalledOnce()
+    expect(onAtencion).toHaveBeenCalledOnce()
     expect(segmento(contexto({ atencion: { necesitan: 0 } }), 'atencion')).toBeUndefined()
   })
 
@@ -277,32 +257,5 @@ describe('segmentosDeEstado: atención', () => {
   it('una terminal de solo lectura lo dice', () => {
     const terminal = { session: session(), lanzamiento: null, bloques: null, soloLectura: true }
     expect(segmento(contexto({ terminal }), 'solo-lectura')).toMatchObject({ texto: 'solo lectura' })
-  })
-})
-
-describe('segmentosDeEstado: chat', () => {
-  it('muestra runtime, perfil, estado, rama y contexto, sin modelo', () => {
-    const worktree = { branch: 'estacion/x' } as ChatInfo['worktree']
-    const ctx = contexto({
-      terminal: null,
-      chat: {
-        info: chat({ estado: 'needs-approval', worktree }),
-        runtimeName: 'Claude Agent SDK',
-        uso: { totales: 84_000, ventana: 200_000 },
-      },
-    })
-    expect(izquierda(ctx)).toEqual([
-      ['agente', 'Claude Agent SDK'],
-      ['perfil', 'managed-safe'],
-      ['estado', 'necesita aprobación'],
-      ['rama', 'estacion/x'],
-      ['contexto', '42 %'],
-    ])
-    expect(segmento(ctx, 'estado')?.principal).toBe(true)
-  })
-
-  it.each([null, { totales: 10, ventana: 0 }])('sin rama ni uso medible los omite', (uso) => {
-    const ctx = contexto({ terminal: null, chat: { info: chat(), runtimeName: 'Codex', uso } })
-    expect(izquierda(ctx).map(([id]) => id)).toEqual(['agente', 'perfil', 'estado'])
   })
 })
