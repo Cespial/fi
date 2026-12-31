@@ -93,7 +93,7 @@ body {
 
 /* No es el contenedor posicionado: con la franja de arrastre ocupando alto
    real (no superpuesto), el `.lienzo` es quien hace ese papel para
-   ChatView/TerminalView. */
+   las terminales. */
 .panel-terminal {
   display: flex;
   flex-direction: column;
@@ -106,51 +106,23 @@ body {
 }
 
 /* --- Primitivas --- */
-.fi-boton,
-.fi-boton-fantasma,
 .fi-boton-icono {
   display: inline-flex;
   flex: none;
   align-items: center;
   justify-content: center;
-  gap: var(--e-2);
-  height: var(--alto-control);
-  padding: 0 var(--e-3);
-  border: 0;
-  font-family: var(--fuente-mono);
-  font-size: var(--t-11);
-  line-height: var(--l-11);
-  white-space: nowrap;
-  cursor: default;
-  transition-property: background-color, border-color, color, opacity, transform;
-}
-.fi-boton:active:not(:disabled),
-.fi-boton-fantasma:active:not(:disabled),
-.fi-boton-icono:active:not(:disabled) {
-  transform: scale(0.98);
-}
-.fi-boton {
-  border: 1px solid var(--borde-fuerte);
-  background: transparent;
-  color: var(--texto);
-}
-.fi-boton:hover:not(:disabled) {
-  border-color: var(--texto);
-}
-.fi-boton-fantasma,
-.fi-boton-icono {
-  background: transparent;
-  color: var(--tenue);
-}
-.fi-boton-fantasma {
-  padding: 0 var(--e-2);
-}
-.fi-boton-icono {
   width: var(--alto-minimo);
   height: var(--alto-minimo);
   padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--tenue);
+  cursor: default;
+  transition-property: background-color, border-color, color, opacity, transform;
 }
-.fi-boton-fantasma:hover:not(:disabled),
+.fi-boton-icono:active:not(:disabled) {
+  transform: scale(0.98);
+}
 .fi-boton-icono:hover:not(:disabled) {
   color: var(--texto);
 }
@@ -201,8 +173,6 @@ body {
     animation-iteration-count: 1 !important;
     transition-duration: 1ms !important;
   }
-  .fi-boton:active:not(:disabled),
-  .fi-boton-fantasma:active:not(:disabled),
   .fi-boton-icono:active:not(:disabled) {
     transform: none;
   }

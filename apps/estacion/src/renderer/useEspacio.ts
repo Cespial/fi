@@ -17,6 +17,7 @@ import {
   type PlanDeRestauracion,
   type TerminalGuardada,
 } from './espacio-guardado.js'
+import { esDeIntento } from './filas-intentos.js'
 import { groupSessions } from './group-sessions.js'
 import { cajas, reasignarSesiones, sanear, type Disposicion } from './paneles.js'
 import {
@@ -29,6 +30,7 @@ import {
   type Reabierta,
   type Reabiertas,
 } from './reabiertas.js'
+import type { Vuelta } from './TerminarActualizacionDialog.js'
 
 /** Si alguna terminal no llega a abrirse, se sigue con las que haya. */
 const ESPERA_REAPERTURA_MS = 10_000
@@ -135,15 +137,18 @@ export function useEspacio(contexto: ContextoEspacio) {
     },
     [cambiarReabiertas],
   )
+  /** Pedidas con su línea escrita: `create` no devuelve id. */
+  const pedidas = useRef<Array<{ cwd: string; reabierta: Reabierta; hasta: number }>>([])
   /** Esperan a engancharse para recibir su Enter. */
   const porEnviar = useRef(new Set<string>())
 
-  const guardar = useCallback(() => {
-    if (!alDia.current || reapertura.current !== null) return
-    const { sesiones, home, estados, agentes, lanzamientos, disposicion } = actual.current
+  /** Lo que se reabriría si el daemon muriera ahora. */
+  const loQueHay = useCallback((): TerminalGuardada[] => {
+    const { sesiones, home, estados, agentes, lanzamientos } = actual.current
     const terminales = groupSessions([...sesiones], home)
       .flatMap((grupo) => grupo.sessions)
-      .filter(({ alive }) => alive)
+      // Un intento corre una sola vez: su línea, escrita tras un reinicio, no serviría.
+      .filter((sesion) => sesion.alive && !esDeIntento(sesion))
       .map((cruda): TerminalGuardada => {
         const { id, liveCwd: carpeta, name: nombre } = cruda
         const reabierta = reabiertasRef.current.get(id)
@@ -158,8 +163,13 @@ export function useEspacio(contexto: ContextoEspacio) {
         const atencion = estados?.find((estado) => estado.id === id) ?? null
         return { id, carpeta, nombre, ...loQueCorria({ sesion, lanzamiento, atencion, cerrados }) }
       })
-    guardado.current.actualizar(aclararCodex(terminales), disposicion)
+    return aclararCodex(terminales)
   }, [])
+
+  const guardar = useCallback(() => {
+    if (!alDia.current || reapertura.current !== null) return
+    guardado.current.actualizar(loQueHay(), actual.current.disposicion)
+  }, [loQueHay])
 
   const { sesiones, estados, agentes, lanzamientos, disposicion } = contexto
   useEffect(() => {
@@ -379,8 +389,16 @@ export function useEspacio(contexto: ContextoEspacio) {
         return true
       },
       /** `true`: es una de las que se están reabriendo. */
-      alLlegar: ({ id, cwd }: SessionInfo): boolean => {
+      alLlegar: ({ id, cwd, command }: SessionInfo): boolean => {
         const enCurso = reapertura.current
+        // La que no llegó a abrirse no puede prestarle su línea a otra.
+        pedidas.current = pedidas.current.filter(({ hasta }) => Date.now() < hasta)
+        const pedida = pedidas.current.find((una) => command === null && una.cwd === cwd)
+        if (enCurso === null && pedida !== undefined) {
+          pedidas.current = pedidas.current.filter((una) => una !== pedida)
+          cambiarReabiertas(new Map(reabiertasRef.current).set(id, pedida.reabierta))
+          return false
+        }
         const terminal = enCurso?.colas.get(cwd)?.shift()
         if (enCurso === null || terminal === undefined) return false
         enCurso.mapa.set(terminal.id, id)
@@ -394,7 +412,17 @@ export function useEspacio(contexto: ContextoEspacio) {
         if (enCurso.mapa.size === enCurso.plan.terminales.length) terminar()
         return true
       },
+      /** Cuántas volverían, y cuántas de ellas con su línea escrita. */
+      vuelta: (): Vuelta => {
+        const vuelven = loQueHay().slice(0, MAX_TERMINALES_GUARDADAS)
+        return { terminales: vuelven.length, conLinea: vuelven.filter(({ prefill }) => prefill !== null).length }
+      },
       reabriendo: () => reapertura.current !== null,
+      /** La próxima terminal nueva en esa carpeta trae escrita la línea que reanuda un agente. */
+      dejarEscrita: (cwd: string, { prefill, agente }: Pick<Reabierta, 'prefill' | 'agente'>): void => {
+        const reabierta: Reabierta = { prefill, agente, reanuda: true, origen: null, fase: 'escrita', tocada: false }
+        pedidas.current.push({ cwd, reabierta, hasta: Date.now() + ESPERA_REAPERTURA_MS })
+      },
       esperaSuLinea,
       /** fi va a escribir en ella algo que no pasa por el teclado. */
       tocar,
@@ -427,6 +455,6 @@ export function useEspacio(contexto: ContextoEspacio) {
         }
       },
     }
-  }, [anotarReabierta, cambiarReabiertas, enviar, esperaSuLinea, reabrir, renovar, terminar, tocar])
+  }, [anotarReabierta, cambiarReabiertas, enviar, esperaSuLinea, loQueHay, reabrir, renovar, terminar, tocar])
   return { espacio, reabiertas }
 }

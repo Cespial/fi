@@ -2,7 +2,9 @@ import { SerializeAddon } from '@xterm/addon-serialize'
 import xtermHeadless from '@xterm/headless'
 import type { IBuffer, IBufferCell, Terminal } from '@xterm/headless'
 import { LINEAS_DE_SCROLLBACK, MAX_SESSION_METADATA_LENGTH } from '@estacion/protocol'
+import { UnicodeGraphemesAddon } from './anchos.js'
 import type { SenalPty } from './atencion.js'
+import type { Pantalla } from './mesa.js'
 import { CONSULTA_DE_DETECCION, RegistrosPrograma, RESPUESTA_DE_DETECCION } from './estado-programa.js'
 
 // El build de @xterm/headless es un bundle CJS minificado que copia sus
@@ -103,6 +105,41 @@ function estimateBufferBytes(
   return estimated
 }
 
+/**
+ * Estado que ni SerializeAddon guarda ni la API pública dice. SerializeAddon
+ * también lee `_core`; la versión de xterm está fijada y hay una prueba por modo.
+ */
+interface NucleoXterm {
+  coreService: {
+    isCursorHidden: boolean
+    decPrivateModes: { cursorStyle?: 'block' | 'underline' | 'bar'; cursorBlink?: boolean }
+  }
+  coreMouseService: { activeEncoding: string }
+  buffers: { active: { scrollTop: number; scrollBottom: number } }
+}
+
+const FORMAS_DE_CURSOR = { block: 2, underline: 4, bar: 6 }
+
+/**
+ * Sin esto, al reabrir fi con una TUI corriendo aparecía un cursor que ella había
+ * ocultado, sus clics le llegaban en otra codificación y perdía su región de scroll.
+ */
+function modosQueFaltan(terminal: Terminal): string {
+  const { coreService, coreMouseService, buffers } = (terminal as unknown as { _core: NucleoXterm })._core
+  const { cursorStyle, cursorBlink } = coreService.decPrivateModes
+  const { scrollTop, scrollBottom } = buffers.active
+  // Siempre dicho: `reset()` no le devuelve el cursor a un visor que lo tenía oculto.
+  let modos = coreService.isCursorHidden ? '\x1b[?25l' : '\x1b[?25h'
+  if (cursorStyle !== undefined) modos += `\x1b[${FORMAS_DE_CURSOR[cursorStyle] - (cursorBlink ? 1 : 0)} q`
+  if (coreMouseService.activeEncoding === 'SGR') modos += '\x1b[?1006h'
+  if (coreMouseService.activeEncoding === 'SGR_PIXELS') modos += '\x1b[?1016h'
+  // DECSTBM lleva el cursor al origen: se guarda y se devuelve.
+  if (scrollTop !== 0 || scrollBottom !== terminal.rows - 1) {
+    modos += `\x1b7\x1b[${scrollTop + 1};${scrollBottom + 1}r\x1b8`
+  }
+  return modos
+}
+
 /** Extrae la ruta de una carga OSC 7 (`file://host/ruta` URL-codificada). */
 export function parseOsc7(data: string): string | null {
   if (!data.startsWith('file://')) return null
@@ -178,6 +215,8 @@ export class TerminalBuffer {
     })
     this.#serializer = new SerializeAddon()
     this.#terminal.loadAddon(this.#serializer)
+    // Los mismos anchos que el visor (`TerminalView`): si no, al reabrir fi la pantalla sería otra.
+    this.#terminal.loadAddon(new UnicodeGraphemesAddon())
     this.#terminal.onTitleChange((title) => {
       const safeTitle = sanitizeTerminalTitle(title)
       for (const listener of this.#titleListeners) listener(safeTitle)
@@ -259,7 +298,8 @@ export class TerminalBuffer {
         try {
           const estimatedBytes = this.#estimateSnapshotUpperBound(maxBytes)
           if (estimatedBytes > maxBytes) throw new SnapshotBudgetExceededError(estimatedBytes, maxBytes)
-          const snapshot = this.#serializer.serialize({ scrollback: LINEAS_DE_SCROLLBACK })
+          const snapshot =
+            this.#serializer.serialize({ scrollback: LINEAS_DE_SCROLLBACK }) + modosQueFaltan(this.#terminal)
           const actualBytes = Buffer.byteLength(snapshot, 'utf8')
           // Defensa ante una futura versión del addon que añada una forma de
           // escape no cubierta por la cota. El preflight evita este caso con
@@ -271,6 +311,36 @@ export class TerminalBuffer {
         }
       }),
     )
+  }
+
+  /** Lo que ya está dibujado, sin esperar a lo que quede por parsear. Un renglón que la terminal partió va entero. */
+  pantalla(): Pantalla {
+    const { buffer, cols, rows, modes } = this.#terminal
+    const { baseY, cursorX, cursorY } = buffer.active
+    const lineas: string[] = []
+    let cursor = { fila: 0, columna: 0 }
+    let partes = 0
+    for (let fila = 0; fila < rows; fila++) {
+      const linea = buffer.active.getLine(baseY + fila)
+      const sigue = buffer.active.getLine(baseY + fila + 1)?.isWrapped === true && fila + 1 < rows
+      const texto = linea?.translateToString(!sigue) ?? ''
+      if (linea?.isWrapped === true && lineas.length > 0) {
+        lineas[lineas.length - 1] += texto
+        partes++
+      } else {
+        lineas.push(texto)
+        partes = 0
+      }
+      if (fila === cursorY) cursor = { fila: lineas.length - 1, columna: partes * cols + cursorX }
+    }
+    // Un texto de muestra va atenuado o en gris; lo que escribe el usuario, en el color de siempre.
+    const enCursor = buffer.active.getLine(baseY + cursorY)
+    const resto = Array.from({ length: Math.max(0, cols - cursorX) }, (_, i) => enCursor?.getCell(cursorX + i)).filter(
+      (celda) => celda !== undefined && celda.getChars().trim() !== '',
+    )
+    const muestra = resto.length > 0 && resto.every((celda) => celda!.isDim() !== 0 || !celda!.isFgDefault())
+    const { isCursorHidden } = (this.#terminal as unknown as { _core: NucleoXterm })._core.coreService
+    return { lineas, cursor: isCursorHidden ? null : cursor, muestra, pegaEntreCorchetes: modes.bracketedPasteMode }
   }
 
   #cursor(): { x: number; y: number } {

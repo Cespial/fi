@@ -1,9 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import {
-  plantillaContextual,
-  plantillaContextualChat,
-  plantillaContextualTerminal,
-} from '../src/main/menu-contextual.js'
+import { plantillaContextual, plantillaContextualTerminal } from '../src/main/menu-contextual.js'
 
 describe('plantillaContextual', () => {
   it('ofrece copiar, pegar, seleccionar todo, buscar y limpiar', () => {
@@ -31,14 +27,6 @@ describe('plantillaContextual', () => {
       expect(item.label).not.toBe('')
       expect(item.label).toMatch(/^[A-ZÁÉÍÓÚÑ]/)
     }
-  })
-})
-
-describe('plantillaContextualChat', () => {
-  it('ofrece renombrar y borrar, ambos habilitados', () => {
-    const items = plantillaContextualChat()
-    expect(items.map((i) => i.accion)).toEqual(['renombrar', 'borrar'])
-    expect(items.every((i) => i.enabled)).toBe(true)
   })
 })
 

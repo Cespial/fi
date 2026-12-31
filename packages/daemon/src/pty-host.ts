@@ -143,6 +143,12 @@ export class PtyHost {
     })
   }
 
+  /** `/dev/ttysNNN`; `null` si node-pty deja de decirlo. */
+  get tty(): string | null {
+    const { ptsName } = this.#pty as unknown as { ptsName?: unknown }
+    return typeof ptsName === 'string' && /^\/dev\/\w+$/.test(ptsName) ? ptsName : null
+  }
+
   get alive(): boolean {
     return this.#alive
   }

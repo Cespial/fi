@@ -1,4 +1,6 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
+import { MAX_LARGO_ENCARGO } from '@estacion/protocol/intentos'
+import { textoParaAgente } from '../shared/pegado-seguro.js'
 import { modoBucle } from '@estacion/protocol/proyectos'
 import {
   expandirCarpeta,
@@ -8,20 +10,44 @@ import {
   type ProyectoConfig,
 } from '../shared/config-tipos.js'
 import { comandoDeAgente } from './agentes.js'
+import { cerrarFranja } from './cerrar-franja.js'
+import { DialogoFranja } from './DialogoFranja.js'
+import { filasDeConversaciones, type PropsConversaciones } from './conversaciones.js'
 import { shortenPath } from './display-name.js'
+import {
+  COMO_EMPEZAR,
+  datosDeAnadir,
+  datosDeQuitar,
+  filaDeAnadir,
+  filasDeAnadir,
+  filasDeQuitar,
+  QUE_ES_UN_PROYECTO,
+  type PropsAnadir,
+} from './filas-anadir.js'
 import {
   claveDeRutina,
   datosDeRutina,
-  filasDeBandeja,
   filasDeRutina,
   filasDeRutinas,
   nombreDeRutina,
   VERBOS,
-  type PropsBandeja,
   type PropsRutinas,
 } from './filas-rutinas.js'
+import {
+  datosDeComparacion,
+  datosDeConfirmar,
+  datosDeDescartar,
+  filasDeComparacion,
+  filasDeConfirmar,
+  filasDeDescartar,
+  filasDeEncargos,
+  type PropsIntentos,
+} from './filas-intentos.js'
+import { conParcial, type Dictando } from './useDictado.js'
 import { filtrarComandos } from './paleta-filtro.js'
+import { recibirDictado } from './insertar-dictado.js'
 import { lineaDeProceso, textoVisible } from './proyectos.js'
+import type { PropuestaProyecto } from '../shared/proyecto-nuevo.js'
 
 export interface ComandoPaleta {
   id: string
@@ -35,7 +61,7 @@ export interface ComandoPaleta {
   ejecutar: () => void
 }
 
-export type ModoPaleta = 'comandos' | 'agentes' | 'proyectos' | 'reanudar' | 'rutinas' | 'bandeja'
+export type ModoPaleta = 'comandos' | 'agentes' | 'proyectos' | 'reanudar' | 'rutinas' | 'intentos'
 /** ↵ usa el panel con foco; ⌘↵, uno nuevo a la derecha. */
 export type Destino = 'foco' | 'derecha'
 
@@ -72,12 +98,18 @@ interface Props {
   onCerrar: () => void
   /** Obligatorio con `modo: 'proyectos'`. */
   deProyectos?: PropsProyectos
+  /** En `proyectos`, para añadir la carpeta actual y quitar uno. */
+  deAnadir?: PropsAnadir
+  /** Lo que se escribe en `proyectos` se busca también en las conversaciones guardadas. */
+  deConversaciones?: PropsConversaciones
   /** Obligatorio con `modo: 'reanudar'`. */
   deReanudar?: PropsReanudar
   /** Obligatorio con `modo: 'rutinas'`. */
   deRutinas?: PropsRutinas
-  /** Obligatorio con `modo: 'bandeja'`. */
-  deBandeja?: PropsBandeja
+  /** Lo que se dicta en el campo de un encargo se ve en él. */
+  dictando?: Dictando | null
+  /** Obligatorio con `modo: 'intentos'`; en `proyectos`, para encargar. */
+  deIntentos?: PropsIntentos
 }
 
 /** Lo que tiene en común una fila, sea comando, agente, modelo, proyecto o proceso. */
@@ -99,12 +131,16 @@ export interface Fila {
   entrar?: () => void
   /** Con ⌫ y el campo vacío: la quita de la lista, sin cerrar la paleta. */
   descartar?: () => void
+  /** Al ejecutarla, la paleta sigue abierta. */
+  sinCerrar?: boolean
+  /** Lo que dicen las pistas, si no es «abrir», «al lado» y «visto». */
+  verbos?: { abrir?: string; alLado?: string; descartar?: string }
 }
 
 const VACIAS: Partial<Record<ModoPaleta, string>> = {
-  proyectos: 'Sin proyectos. Añádelos en ~/.fi/config.json',
+  proyectos: COMO_EMPEZAR,
   rutinas: 'Sin rutinas. Añádelas a un proyecto en ~/.fi/config.json',
-  bandeja: 'Nada pendiente',
+  intentos: 'Ya no queda ningún intento de este encargo',
 }
 const REQUIERE_DAEMON = 'Requiere reiniciar el daemon de fi'
 const agenteAusente = (id: string | null) => `El agente «${id}» ya no está en la configuración`
@@ -149,88 +185,22 @@ function datosDelBucle(bucle: BucleConfig, carpeta: string, agente: AgenteConfig
   ]
 }
 
-function cerrarDialogo(dialog: HTMLDialogElement | null): void {
-  if (!dialog?.open) return
-  if (typeof dialog.close === 'function') dialog.close()
-  else dialog.removeAttribute('open')
-}
+type Cambio = ({ anadir: PropuestaProyecto } | { quitar: string }) & { desde: number; enviado?: boolean }
+/** El segundo ↵ de un doble toque no confirma lo que no dio tiempo a leer. */
+const esDobleToque = (desde: number) => Date.now() - desde < 300
 
 export function PaletaComandos({ modo, onCerrar, ...resto }: Props) {
-  const dialogRef = useRef<HTMLDialogElement>(null)
   const idTitulo = useId()
-  // Lo que se pinta sobrevive a `modo = null` mientras dura el fundido de salida.
-  const [pintado, setPintado] = useState<ModoPaleta | null>(modo)
-  const [apertura, setApertura] = useState(0)
-  const [modoPrevio, setModoPrevio] = useState(modo)
-  if (modo !== modoPrevio) {
-    setModoPrevio(modo)
-    if (modo !== null) {
-      setPintado(modo)
-      setApertura(apertura + 1)
-    }
-  }
-  const montada = pintado !== null
-
-  useLayoutEffect(() => {
-    const dialog = dialogRef.current
-    if (dialog === null) return
-    if (modo !== null) {
-      if (!dialog.open) {
-        if (typeof dialog.showModal === 'function') dialog.showModal()
-        else dialog.setAttribute('open', '')
-      }
-      dialog.querySelector('input')?.focus()
-      return
-    }
-    cerrarDialogo(dialog)
-    let vigente = true
-    // La salida la anima el CSS: aquí solo se espera a que termine, dure lo que dure.
-    const animaciones = typeof dialog.getAnimations === 'function' ? dialog.getAnimations() : []
-    void Promise.allSettled(animaciones.map((animacion) => animacion.finished)).then(() => {
-      if (vigente) setPintado(null)
-    })
-    return () => {
-      vigente = false
-    }
-  }, [modo, apertura])
-
-  useLayoutEffect(() => {
-    const dialog = dialogRef.current
-    return () => cerrarDialogo(dialog)
-  }, [montada])
-
-  if (pintado === null) return null
-
   const cerrar = () => {
-    // Cerrar ya, no en el siguiente render: `close()` devuelve el foco a la
-    // terminal y retira el `inert` del modal. Si la acción se ejecutara antes,
-    // lo que ella enfoque (búsqueda, renombre) lo perdería.
-    cerrarDialogo(dialogRef.current)
+    cerrarFranja()
     onCerrar()
   }
   return (
-    // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- Es el clic fuera; con teclado cierra Esc.
-    <dialog
-      ref={dialogRef}
-      className="franja paleta"
-      aria-labelledby={idTitulo}
-      onCancel={(event) => {
-        event.preventDefault()
-        cerrar()
-      }}
-      // Chromium puede cerrarla sin preguntar; el padre no se quedaría creyéndola abierta.
-      onClose={() => {
-        if (dialogRef.current?.open === false) onCerrar()
-      }}
-      onMouseDown={(event) => {
-        // El contenido cubre toda la caja: pulsar el propio diálogo es pulsar su fondo.
-        if (event.target === event.currentTarget) cerrar()
-        // Pulsar una fila o una pista no le quita el foco al campo.
-        if (!(event.target instanceof HTMLInputElement)) event.preventDefault()
-      }}
-    >
-      <Contenido key={apertura} {...resto} modo={pintado} idTitulo={idTitulo} onCerrar={cerrar} />
-    </dialog>
+    <DialogoFranja contenido={modo} clase="paleta" idTitulo={idTitulo} onCerrar={onCerrar}>
+      {(pintado, apertura) => (
+        <Contenido key={apertura} {...resto} modo={pintado} idTitulo={idTitulo} onCerrar={cerrar} />
+      )}
+    </DialogoFranja>
   )
 }
 
@@ -242,11 +212,15 @@ function Contenido({
   onCerrar,
   idTitulo,
   deProyectos,
+  deAnadir,
+  deConversaciones,
   deReanudar,
   deRutinas,
-  deBandeja,
+  deIntentos,
+  dictando,
 }: Omit<Props, 'modo'> & { modo: ModoPaleta; idTitulo: string }) {
   const idLista = useId()
+  const [abiertaEn] = useState(() => Date.now())
   const [consulta, setConsulta] = useState('')
   const [elegidoId, setElegidoId] = useState<string | null>(null)
   // Segundo paso del selector: el agente cuyo modelo se está eligiendo.
@@ -255,6 +229,12 @@ function Contenido({
   const [dentro, setDentro] = useState<{ proyecto: string; bucle: string | null } | null>(null)
   // En el modo de rutinas, la que se está leyendo y su definición de entonces: es la que se acepta.
   const [leida, setLeida] = useState<{ clave: string; huella: string } | null>(null)
+  // Al encargar, lo que se escribe y si ya se está confirmando. Es del proyecto de `dentro`.
+  const [encargo, setEncargo] = useState<{ texto: string; confirmando: boolean } | null>(null)
+  // En la comparación, el intento que se va a descartar.
+  const [porDescartar, setPorDescartar] = useState<string | null>(null)
+  // Lo que se va a añadir, tal como se enseñó, o el id de lo que se va a quitar.
+  const [cambio, setCambio] = useState<Cambio | null>(null)
   const [sentido, setSentido] = useState<'avanza' | 'vuelve' | null>(null)
   const listaRef = useRef<HTMLDivElement>(null)
   const idDatos = `${idLista}-datos`
@@ -265,7 +245,7 @@ function Contenido({
       setNoCabe(caja !== null && caja.scrollHeight > caja.clientHeight)
     })
     return () => cancelAnimationFrame(medir)
-  }, [idDatos, leida])
+  }, [idDatos, leida, encargo])
   const leerMas = (paso: 1 | -1) => {
     const caja = document.getElementById(idDatos)
     // Algo de la página anterior queda a la vista.
@@ -277,6 +257,10 @@ function Contenido({
   const bucle = proyecto?.bucles.find(({ id }) => id === dentro?.bucle)
   const carpetaDe = ({ carpeta }: ProyectoConfig, home: string) =>
     textoVisible(shortenPath(expandirCarpeta(carpeta, home), home), 120)
+  const comparado = deIntentos?.encargos?.find(({ id }) => id === deIntentos.comparado)
+  const intento = comparado?.intentos.find(({ id }) => id === porDescartar)
+  const planeado = proyecto && encargo ? (deIntentos?.plan(proyecto.id) ?? null) : null
+  const escribiendo = proyecto !== undefined && encargo !== null && !encargo.confirmando
   let datos: Dato[] | undefined
   if (deProyectos && proyecto && bucle) {
     const suAgente = agentes.find(({ id }) => id === bucle.agente)
@@ -297,15 +281,43 @@ function Contenido({
     setConsulta('')
     cambiar()
   }
+  const porQuitar =
+    cambio && 'quitar' in cambio ? deProyectos?.proyectos.find(({ id }) => id === cambio.quitar) : undefined
+  const porAnadir = cambio && 'anadir' in cambio ? cambio.anadir : undefined
+  const marcadaAlVolver = porQuitar?.id ?? 'anadir:'
+  const confirmarCambio = async (props: PropsAnadir) => {
+    if (cambio === null || cambio.enviado || esDobleToque(cambio.desde)) return
+    setCambio({ ...cambio, enviado: true })
+    let marcada: string | null = marcadaAlVolver
+    if (porAnadir) marcada = (await props.onAnadir(porAnadir)) ?? marcada
+    else if (porQuitar) await props.onQuitar(porQuitar)
+    cambiarPaso('vuelve', () => setCambio(null), marcada)
+  }
   let volver: (() => void) | undefined
-  if (rutina) volver = () => cambiarPaso('vuelve', () => setLeida(null), claveDeRutina(rutina))
+  if (porAnadir || porQuitar) volver = () => cambiarPaso('vuelve', () => setCambio(null), marcadaAlVolver)
+  else if (intento) volver = () => cambiarPaso('vuelve', () => setPorDescartar(null), intento.id)
+  else if (proyecto && encargo?.confirmando) {
+    volver = () => cambiarPaso('vuelve', () => setEncargo({ ...encargo, confirmando: false }))
+  } else if (proyecto && encargo) volver = () => cambiarPaso('vuelve', () => setEncargo(null), 'encargar')
+  else if (rutina) volver = () => cambiarPaso('vuelve', () => setLeida(null), claveDeRutina(rutina))
   else if (agente !== null) volver = () => cambiarPaso('vuelve', () => setAgente(null), agente.id)
   else if (proyecto && bucle) {
     volver = () => cambiarPaso('vuelve', () => setDentro({ proyecto: proyecto.id, bucle: null }), `bucle-${bucle.id}`)
   } else if (proyecto) volver = () => cambiarPaso('vuelve', () => setDentro(null), proyecto.id)
 
-  const filasDeProyectos = (props: PropsProyectos): Fila[] =>
-    props.proyectos.map((candidato) => {
+  const encargar = (props: PropsIntentos, id: string) => {
+    props.onPlanear(id)
+    cambiarPaso('avanza', () => setEncargo({ texto: props.borrador(id), confirmando: false }))
+  }
+  const confirmarEncargo = () => {
+    if (!deIntentos || !proyecto || !encargo || textoParaAgente(encargo.texto).trim() === '') return
+    if (planeado && 'motivo' in planeado) return deIntentos.onPlanear(proyecto.id)
+    // Entre escribir y confirmar pudo haber otro commit: se mira otra vez.
+    deIntentos.onPlanear(proyecto.id)
+    cambiarPaso('avanza', () => setEncargo({ ...encargo, confirmando: true }))
+  }
+  const filasDeProyectos = (props: PropsProyectos): Fila[] => [
+    ...props.proyectos.map((candidato): Fila => {
       const abiertos = candidato.procesos.filter((proceso) => props.estadoDeProceso(candidato, proceso) !== null).length
       return {
         id: candidato.id,
@@ -313,8 +325,18 @@ function Contenido({
         detalle: carpetaDe(candidato, props.home),
         estado: abiertos === 0 ? undefined : `${abiertos} de ${candidato.procesos.length}`,
         entrar: () => cambiarPaso('avanza', () => setDentro({ proyecto: candidato.id, bucle: null })),
+        verbos: { descartar: 'quitar' },
+        // Escribiendo, ⌫ borra lo escrito.
+        ...(deAnadir &&
+          consulta === '' && {
+            descartar: () => cambiarPaso('avanza', () => setCambio({ quitar: candidato.id, desde: Date.now() })),
+          }),
       }
-    })
+    }),
+    ...filaDeAnadir(deAnadir?.mirada ?? null, (anadir) =>
+      cambiarPaso('avanza', () => setCambio({ anadir, desde: Date.now() })),
+    ),
+  ]
   const filasDeProyecto = (props: PropsProyectos, actual: ProyectoConfig): Fila[] => {
     const estados = actual.procesos.map((proceso) => props.estadoDeProceso(actual, proceso))
     const destino = (cmd: boolean): Destino => (cmd ? 'derecha' : 'foco')
@@ -349,6 +371,7 @@ function Contenido({
         titulo: 'Terminal en la carpeta',
         ejecutar: (cmd) => props.onAbrirCarpeta(actual, destino(cmd)),
       },
+      ...(deIntentos ? filasDeEncargos(deIntentos, actual.id, () => encargar(deIntentos, actual.id)) : []),
       ...actual.bucles.map((candidato): Fila => {
         const estado = props.estadoDeBucle(actual, candidato)?.texto
         const comando = estado === undefined ? textoVisible(candidato.verificar, 120) : undefined
@@ -370,7 +393,12 @@ function Contenido({
   /** Dónde se está, en gris antes del cursor. */
   let prefijo: string | undefined
   if (modo === 'comandos') {
-    todas = consulta.trim() === '' ? comandos.filter(({ soloAlBuscar }) => !soloAlBuscar) : comandos
+    const primero = deProyectos?.proyectos[0]
+    todas = (consulta.trim() === '' ? comandos.filter(({ soloAlBuscar }) => !soloAlBuscar) : comandos).map((comando) =>
+      comando.id === 'dictar' && primero
+        ? { ...comando, titulo: `Dictar, o «dile a ${textoVisible(primero.nombre, 24)}…»` }
+        : comando,
+    )
     titulo = 'Paleta de comandos'
   } else if (modo === 'reanudar') {
     titulo = 'Reanudar agentes'
@@ -386,10 +414,6 @@ function Contenido({
         ejecutar: () => deReanudar?.onReanudar(ids),
       },
     ]
-  } else if (modo === 'bandeja') {
-    titulo = 'Bandeja'
-    prefijo = 'bandeja'
-    todas = deBandeja ? filasDeBandeja(deBandeja) : []
   } else if (modo === 'rutinas') {
     titulo = 'Rutinas'
     prefijo = 'rutinas'
@@ -402,10 +426,32 @@ function Contenido({
         cambiarPaso('avanza', () => setLeida({ clave: claveDeRutina(vista), huella: vista.huella })),
       )
     }
+  } else if (modo === 'intentos') {
+    titulo = comparado ? textoVisible(comparado.nombreProyecto, 64) : 'Intentos'
+    prefijo = `${titulo} · intentos`
+    if (deIntentos && intento) {
+      prefijo = `${titulo} · descartar ${textoVisible(intento.agente.nombre, 64)}`
+      titulo = prefijo
+      todas = filasDeDescartar(deIntentos, intento, () => cambiarPaso('vuelve', () => setPorDescartar(null)))
+      datos = datosDeDescartar(intento)
+    } else if (deIntentos && comparado) {
+      todas = filasDeComparacion(deIntentos, comparado, (id) => cambiarPaso('avanza', () => setPorDescartar(id)))
+    }
   } else if (modo === 'proyectos') {
     titulo = 'Proyectos'
     prefijo = 'proyectos'
-    if (deProyectos && proyecto && bucle) {
+    if (deAnadir && porAnadir) {
+      prefijo = `añadir ${textoVisible(porAnadir.proyecto.nombre, 64)}`
+      titulo = prefijo
+      todas = filasDeAnadir(deAnadir, porAnadir, () => void confirmarCambio(deAnadir))
+      datos = datosDeAnadir(porAnadir)
+    } else if (deAnadir && deProyectos && porQuitar) {
+      prefijo = `quitar ${textoVisible(porQuitar.nombre, 64)}`
+      titulo = prefijo
+      todas = filasDeQuitar(() => void confirmarCambio(deAnadir))
+      const suyos = deIntentos?.encargos?.filter((uno) => uno.proyecto === porQuitar.id) ?? []
+      datos = datosDeQuitar(porQuitar, carpetaDe(porQuitar, deProyectos.home), suyos.length)
+    } else if (deProyectos && proyecto && bucle) {
       titulo = `${textoVisible(proyecto.nombre, 64)} · bucle «${textoVisible(bucle.nombre, 64)}»`
       prefijo = `${textoVisible(proyecto.nombre, 64)} · ${textoVisible(bucle.nombre, 64)}`
       const conAgente = agentes.some(({ id }) => id === bucle.agente)
@@ -418,6 +464,15 @@ function Contenido({
           ejecutar: (cmd) => deProyectos.onIniciarBucle(proyecto, bucle, cmd ? 'derecha' : 'foco'),
         },
       ]
+    } else if (deIntentos && proyecto && encargo) {
+      titulo = `${textoVisible(proyecto.nombre, 64)} · encargar`
+      prefijo = titulo
+      const texto = textoParaAgente(encargo.texto).trim()
+      if (encargo.confirmando && planeado && 'plan' in planeado) {
+        titulo = `Confirmar · ${titulo}`
+        todas = filasDeConfirmar(deIntentos, proyecto.id, planeado, texto)
+        datos = datosDeConfirmar(planeado, texto)
+      }
     } else if (deProyectos && proyecto) {
       titulo = textoVisible(proyecto.nombre, 64)
       prefijo = titulo
@@ -447,12 +502,32 @@ function Contenido({
     prefijo = `${agente.nombre} · modelo`
   }
 
-  const filas = filtrarComandos(todas, consulta)
+  const conConversaciones =
+    deConversaciones !== undefined && modo === 'proyectos' && bucle === undefined && cambio === null
+  const { onBuscar, onDejar } = deConversaciones ?? {}
+  // Por su id: recargar la configuración con la paleta abierta no repite la búsqueda.
+  const proyectoRef = useRef(proyecto)
+  useLayoutEffect(() => {
+    proyectoRef.current = proyecto
+  })
+  useEffect(() => {
+    if (conConversaciones) onBuscar?.(consulta, proyectoRef.current ?? null)
+  }, [conConversaciones, consulta, dentro?.proyecto, onBuscar])
+  useEffect(() => (conConversaciones ? onDejar : undefined), [conConversaciones, onDejar])
+
+  const conversaciones =
+    conConversaciones && consulta.trim() !== ''
+      ? filasDeConversaciones(deConversaciones, proyecto === undefined, abiertaEn)
+      : []
+  const buscando = conConversaciones && consulta.trim() !== '' && deConversaciones.fin === null
+  const sinRevisar = conConversaciones && deConversaciones.fin === 'parcial' ? ' en lo que dio tiempo a revisar' : ''
+  const filas = [...filtrarComandos(todas, consulta), ...conversaciones]
   const elegibles = filas.filter((fila) => !fila.deshabilitado)
   // Si la elegida desaparece (se cerró esa sesión), la primera ocupa su lugar.
   const elegida = elegibles.find((fila) => fila.id === elegidoId) ?? elegibles[0]
   const idFila = (fila: Fila) => `${idLista}-${fila.id}`
   const entrar = elegida?.entrar
+  if (comparado && !intento) datos = datosDeComparacion(comparado, elegida?.id)
 
   const ejecutar = (fila: Fila | undefined, cmd: boolean, alt = false) => {
     if (fila === undefined || fila.deshabilitado) return
@@ -461,7 +536,7 @@ function Contenido({
       return
     }
     if (cmd && (modo === 'comandos' || fila.conCmd === false)) return
-    onCerrar()
+    if (!fila.sinCerrar) onCerrar()
     fila.ejecutar(cmd, alt)
   }
   const mover = (paso: 1 | -1) => {
@@ -484,9 +559,11 @@ function Contenido({
     else if (event.key === 'PageUp' && datos) leerMas(-1)
     else if (event.key === 'Enter') {
       // Mantener ↵ no atraviesa pasos: el siguiente puede ser arrancar un bucle.
-      if (!event.repeat) ejecutar(elegida, event.metaKey, event.altKey)
+      // Con lo dictado a medio llegar, se confirmaría sin ello.
+      if (!event.repeat && escribiendo && parcial === null) confirmarEncargo()
+      else if (!event.repeat && !escribiendo) ejecutar(elegida, event.metaKey, event.altKey)
     } else if (event.key === 'Backspace' && value === '' && elegida?.descartar) {
-      // Mantenerla vaciaría la bandeja sin leerla.
+      // Mantenerla las quitaría sin leerlas.
       if (!event.repeat) elegida.descartar()
     } else if (event.key === 'Escape') (volver ?? onCerrar)()
     else if (event.key === 'Tab') {
@@ -497,20 +574,59 @@ function Contenido({
     event.preventDefault()
   }
 
+  const escribirEncargo = (texto: string) => {
+    if (!deIntentos || !proyecto) return
+    const cabe = texto.slice(0, MAX_LARGO_ENCARGO)
+    deIntentos.onBorrador(proyecto.id, cabe)
+    setEncargo({ texto: cabe, confirmando: false })
+  }
+
+  // El campo del encargo se dicta como los de la mesa: con esa marca, `useDictado` escribe en él.
+  const dictable = escribiendo ? `mesa:encargo-${proyecto.id}` : undefined
+  const parcial = dictable !== undefined && dictando?.sesion === dictable ? dictando : null
+  const alDictar = useRef<(dictado: string) => void>(() => {})
+  useLayoutEffect(() => {
+    alDictar.current = (dictado) => {
+      if (encargo) escribirEncargo(encargo.texto + (/\S$/.test(encargo.texto) ? ' ' : '') + dictado)
+    }
+  })
+  useEffect(() => {
+    if (dictable === undefined) return
+    return recibirDictado(dictable, (dictado) => {
+      alDictar.current(dictado)
+      return true
+    })
+  }, [dictable])
+
   const pistas: Array<[texto: string, pulsar: () => void]> = []
   if (elegida !== undefined) {
-    const { ejecutar: accion, conCmd, conInforme } = elegida
+    const { ejecutar: accion, conCmd, conInforme, verbos } = elegida
     const deRutina = rutina && VERBOS[elegida.id]
-    const verbo = deRutina ?? (modo === 'reanudar' ? 'reanudar' : bucle ? 'iniciar' : 'abrir')
+    const verbo =
+      verbos?.abrir ??
+      (conversaciones.includes(elegida)
+        ? 'retomar'
+        : (deRutina ?? (modo === 'reanudar' ? 'reanudar' : bucle ? 'iniciar' : 'abrir')))
     pistas.push([`↵ ${verbo}`, () => ejecutar(elegida, false)])
-    if (accion && conCmd !== false) pistas.push(['⌘↵ al lado', () => ejecutar(elegida, true)])
+    if (accion && conCmd !== false) pistas.push([`⌘↵ ${verbos?.alLado ?? 'al lado'}`, () => ejecutar(elegida, true)])
     if (conInforme) pistas.push(['⌥↵ sin informe', () => ejecutar(elegida, false, true)])
-    if (elegida.descartar) pistas.push(['⌫ visto', elegida.descartar])
+    if (elegida.descartar) pistas.push([`⌫ ${verbos?.descartar ?? 'visto'}`, elegida.descartar])
     // Donde ↵ ya entra, no hace falta decirlo dos veces.
     if (accion && entrar) pistas.push(['→ modelo', entrar])
   }
-  if (rutina && noCabe) pistas.push(['fn↓ leer más', () => leerMas(1)])
+  if (escribiendo && textoParaAgente(encargo.texto).trim() !== '') {
+    pistas.push([planeado && 'motivo' in planeado ? '↵ mirar otra vez' : '↵ seguir', confirmarEncargo])
+  }
+  if ((rutina || encargo?.confirmando) && noCabe) pistas.push(['fn↓ leer más', () => leerMas(1)])
   if (volver !== undefined) pistas.push(['← volver', volver])
+
+  const ancho = (de: (fila: Fila) => string | undefined, minimo: number, maximo: number) =>
+    `${Math.min(maximo, Math.max(minimo, ...filas.map((fila) => Array.from(de(fila) ?? '').length)))}ch`
+  const columnas = {
+    '--ancho-titulo': ancho(({ titulo }) => titulo, 30, 60),
+    '--ancho-detalle': ancho(({ detalle }) => detalle, 0, 200),
+    '--ancho-estado': ancho(({ estado }) => estado, 0, 40),
+  } as CSSProperties
 
   const pintarFila = (fila: Fila) => {
     const esElegida = fila === elegida
@@ -568,8 +684,21 @@ function Contenido({
           aria-activedescendant={elegida === undefined ? undefined : idFila(elegida)}
           autoComplete="off"
           spellCheck={false}
-          value={consulta}
+          data-dictado={dictable}
+          maxLength={escribiendo ? MAX_LARGO_ENCARGO : undefined}
+          readOnly={parcial !== null}
+          value={escribiendo ? (parcial ? conParcial(encargo.texto, parcial) : encargo.texto) : consulta}
+          onPaste={(event) => {
+            const pegado = event.clipboardData.getData('text')
+            if (!escribiendo || !/\s/.test(pegado)) return
+            // El campo es de una línea, y quitaría los saltos pegando las palabras.
+            event.preventDefault()
+            const { selectionStart, selectionEnd } = event.currentTarget
+            event.currentTarget.setRangeText(pegado.replace(/\s+/g, ' '), selectionStart!, selectionEnd!, 'end')
+            escribirEncargo(event.currentTarget.value)
+          }}
           onChange={(event) => {
+            if (escribiendo) return escribirEncargo(event.target.value)
             setConsulta(event.target.value)
             setElegidoId(null)
             if (listaRef.current !== null) listaRef.current.scrollTop = 0
@@ -577,13 +706,30 @@ function Contenido({
           onKeyDown={alTeclear}
         />
       </div>
-      {todas.length === 0 && modo in VACIAS ? (
+      {modo === 'proyectos' &&
+        deProyectos?.proyectos.length === 0 &&
+        todas.length > 0 &&
+        consulta === '' &&
+        !cambio && (
+          <p className="paleta-vacia" role="status">
+            {QUE_ES_UN_PROYECTO}
+          </p>
+        )}
+      {proyecto && encargo && todas.length === 0 ? (
+        <p className="paleta-vacia" role="status">
+          {planeado && 'motivo' in planeado
+            ? `No se puede: ${textoVisible(planeado.motivo, 240)}`
+            : encargo.confirmando
+              ? 'mirando el repositorio…'
+              : 'Escribe qué hay que hacer. Cada agente lo intenta en su propia copia.'}
+        </p>
+      ) : todas.length === 0 && consulta.trim() === '' && modo in VACIAS ? (
         <p className="paleta-vacia" role="status">
           {VACIAS[modo]}
         </p>
       ) : filas.length === 0 ? (
         <p className="paleta-vacia" role="status">
-          Sin resultados para «{consulta.trim()}»
+          {buscando ? 'Buscando en tus conversaciones…' : `Sin resultados para «${consulta.trim()}»${sinRevisar}`}
         </p>
       ) : (
         <div
@@ -594,6 +740,7 @@ function Contenido({
           role="listbox"
           aria-labelledby={idTitulo}
           data-sentido={sentido ?? undefined}
+          style={columnas}
         >
           {filas.map(pintarFila)}
         </div>
@@ -613,7 +760,7 @@ function Contenido({
           ))}
         </dl>
       )}
-      {modo !== 'comandos' && todas.length > 0 && pistas.length > 0 && (
+      {modo !== 'comandos' && (filas.length > 0 || encargo !== null) && pistas.length > 0 && (
         <div className="franja-pie">
           {pistas.map(([texto, pulsar]) => (
             <button key={texto} type="button" tabIndex={-1} onClick={pulsar}>

@@ -152,3 +152,16 @@ function nombreDeBucle(s: SessionInfo, proyectos: readonly ProyectoConfig[], hom
   }
   return null
 }
+
+/** «Gobia» en la carpeta de un proyecto y «Gobia · api» dentro de ella; `null` fuera de todos. */
+export function nombreDeCarpeta(s: SessionInfo, proyectos: readonly ProyectoConfig[], home: string): string | null {
+  const suyos = proyectos.flatMap(({ nombre, carpeta }) => {
+    const raiz = expandirCarpeta(carpeta, home).replace(/\/+$/, '')
+    return s.liveCwd === raiz || s.liveCwd.startsWith(`${raiz}/`) ? [{ nombre, raiz }] : []
+  })
+  // Uno puede estar dentro de otro: manda el más cercano.
+  const suyo = suyos.sort((a, b) => b.raiz.length - a.raiz.length)[0]
+  if (suyo === undefined) return null
+  const nombre = textoVisible(suyo.nombre, 64)
+  return s.liveCwd === suyo.raiz ? nombre : `${nombre} · ${textoVisible(s.liveCwd.split('/').at(-1)!, 64)}`
+}

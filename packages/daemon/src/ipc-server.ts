@@ -2,10 +2,6 @@ import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { chmod } from 'node:fs/promises'
 import { createServer, type Server, type Socket } from 'node:net'
 import {
-  MAX_CHAT_LIST_PAGE_BYTES,
-  MAX_CHAT_LIST_PAGE_ITEMS,
-  MAX_CHAT_LIST_TOTAL_BYTES,
-  MAX_CHAT_LIST_TOTAL_ITEMS,
   MAX_CLIENT_QUEUE_BYTES,
   MAX_CONTROL_BODY_LENGTH,
   MAX_PTY_SNAPSHOT_BYTES,
@@ -23,13 +19,11 @@ import {
   ensureSocketDir,
   FrameDecoder,
   installationTokenSchema,
-  legacyOrphanQuarantineSummarySchema,
   loadOrCreateInstallationToken,
   parseClientMessage,
+  MINOR_INTENTOS,
+  MINOR_MESA,
   type ClientCommand,
-  type ChatEvent,
-  type ChatInfo,
-  type DurableChatEvent,
   type InitializeMessage,
   type ProtocolErrorCode,
   type ProtocolCapability,
@@ -38,16 +32,12 @@ import {
   type ServerMessage,
   type SessionInfo,
 } from '@estacion/protocol'
-import { AgentHostError } from './agent-runtime.js'
-import type { ChatManager } from './chat-manager.js'
-import type { ChatSession } from './chat-session.js'
-import { LegacyOrphanQuarantinePurgeIncompleteError } from './chat-store.js'
+import { IntentoRechazado, type Intentos } from './intentos/intentos.js'
 import { PtyWriteQueueCompatibilityError, PtyWriteQueueOverloadedError } from './pty-host.js'
 import { RutinaRechazada, type Rutinas } from './rutinas/rutinas.js'
 import { esRespuestaAConsulta } from './session.js'
 import { SessionOverloadedError, type SessionManager } from './session-manager.js'
 import { SnapshotBudgetExceededError } from './terminal-buffer.js'
-import { WorktreeError } from './worktree-manager.js'
 
 const MAX_SEEN_REQUEST_IDS = 4_096
 const DRAIN_TIMEOUT_MS = 5_000
@@ -56,59 +46,23 @@ const MAX_PENDING_REQUESTS = 128
 const MAX_PENDING_REQUEST_BYTES = MAX_CLIENT_QUEUE_BYTES
 const MAX_PENDING_DATA_FRAMES = 256
 const MAX_PENDING_DATA_BYTES = MAX_CLIENT_QUEUE_BYTES
-const MAX_PENDING_CHAT_EVENTS = 10_000
 const MAX_SNAPSHOTS_IN_FLIGHT = 2
 /** Los estados se agrupan: como mucho diez listas por segundo y cliente. */
 const INTERVALO_ATENCION_MS = 100
 const DATA_FRAME_OVERHEAD_BYTES = 4 + 1 + SESSION_ID_LENGTH
-const PRIORITY_COMMANDS = new Set<ClientCommand['t']>([
-  'detach',
-  'kill',
-  'chat-aprobar',
-  'chat-responder',
-  'chat-detener',
-  'chat-borrar',
-  'chat-unsubscribe',
-])
+const PRIORITY_COMMANDS = new Set<ClientCommand['t']>(['detach', 'kill'])
 const SERVER_CAPABILITIES: ProtocolCapability[] = [
   'request-response',
   'sequenced-chat-replay',
   'binary-pty',
-  'agent-runtimes',
-  'managed-worktrees',
   'chunked-pty-snapshot',
-  'ephemeral-chat-deltas',
-  'paged-chat-list',
   'paged-session-list',
-  'chat-subscriptions',
-  'backward-chat-pagination',
-  'managed-worktree-review',
   'authoritative-ui-commands',
-  'legacy-quarantine-maintenance',
   'session-attention',
   'routines',
+  'attempts',
+  'desk',
 ]
-
-interface BufferedChatEvent {
-  evento: DurableChatEvent
-  bytes: number
-}
-
-interface ClientChatSubscription {
-  chatId: string
-  subscriptionId: string | null
-  replaying: boolean
-  pending: Map<number, BufferedChatEvent>
-  pendingBytes: number
-}
-
-type ExplicitClientChatSubscription = ClientChatSubscription & { subscriptionId: string }
-
-interface PendingChatSubscription {
-  readonly chatId: string
-  readonly subscriptionId: string | null
-  cancelled: boolean
-}
 
 interface PendingPtyAttachment {
   readonly sessionId: string
@@ -173,35 +127,6 @@ class ProtocolFailure extends Error {
   }
 }
 
-function legacyQuarantineMaintenanceFailure(error: unknown): ProtocolFailure | undefined {
-  if (error instanceof LegacyOrphanQuarantinePurgeIncompleteError) {
-    return new ProtocolFailure('LEGACY_QUARANTINE_PURGE_INCOMPLETE', error.message)
-  }
-  const record = typeof error === 'object' && error !== null ? (error as { code?: unknown; errcode?: unknown }) : {}
-  const message = error instanceof Error ? error.message : String(error)
-  const sqliteBusy =
-    record.code === 'SQLITE_BUSY' ||
-    record.errcode === 5 ||
-    /(?:database|sqlite).*(?:busy|locked)|(?:busy|locked).*(?:database|sqlite)/iu.test(message)
-  return sqliteBusy
-    ? new ProtocolFailure(
-        'LEGACY_QUARANTINE_PURGE_INCOMPLETE',
-        'la cuarentena legacy huérfana sigue ocupada; verifica su estado antes de volver a intentar',
-      )
-    : undefined
-}
-
-function isDurableChatEvent(evento: ChatEvent): evento is DurableChatEvent {
-  return evento.t !== 'texto-parcial' && evento.t !== 'pensamiento'
-}
-
-function requireDurableEvents(eventos: ChatEvent[]): DurableChatEvent[] {
-  if (!eventos.every(isDurableChatEvent)) {
-    throw new ProtocolFailure('INTERNAL_ERROR', 'el almacenamiento devolvió deltas efímeros dentro del transcript')
-  }
-  return eventos
-}
-
 /** Un cliente inicializado y las sesiones a las que está enganchado. */
 /** @internal Exportado únicamente para probar los límites fail-closed. */
 export class Client {
@@ -220,8 +145,6 @@ export class Client {
   #overloaded = false
   #capabilities = new Set<ProtocolCapability>()
   #protocolMinor = 0
-  #chatSubscription: ClientChatSubscription | undefined
-  #pendingChatSubscriptions = new Set<PendingChatSubscription>()
   initialized = false
   /** Ya hay una lista de estados en su cola: leerá lo último cuando le toque salir. */
   atencionEnCola = false
@@ -483,175 +406,6 @@ export class Client {
     for (const [id, epoch] of this.#ptyAttachmentEpochs) this.#ptyAttachmentEpochs.set(id, epoch + 1)
     for (const { detach } of this.#detachers.values()) detach()
     this.#detachers.clear()
-    this.#chatSubscription = undefined
-    for (const pending of this.#pendingChatSubscriptions) pending.cancelled = true
-    this.#pendingChatSubscriptions.clear()
-  }
-
-  registerChatSubscription(chatId: string, subscriptionId: string | null): PendingChatSubscription {
-    const pending = { chatId, subscriptionId, cancelled: false }
-    this.#pendingChatSubscriptions.add(pending)
-    return pending
-  }
-
-  finishPendingChatSubscription(pending: PendingChatSubscription): void {
-    this.#pendingChatSubscriptions.delete(pending)
-  }
-
-  cancelPendingChatSubscriptions(chatId: string, subscriptionId?: string): boolean {
-    let cancelled = false
-    for (const pending of this.#pendingChatSubscriptions) {
-      if (pending.chatId === chatId && (subscriptionId === undefined || pending.subscriptionId === subscriptionId)) {
-        pending.cancelled = true
-        cancelled = true
-      }
-    }
-    return cancelled
-  }
-
-  beginChatSubscription(
-    chatId: string,
-    subscriptionId: string,
-    pending: PendingChatSubscription,
-  ): ExplicitClientChatSubscription | undefined {
-    if (pending.cancelled || this.socket.destroyed || this.#overloaded) return undefined
-    const subscription: ExplicitClientChatSubscription = {
-      chatId,
-      subscriptionId,
-      replaying: true,
-      pending: new Map(),
-      pendingBytes: 2,
-    }
-    // El producto solo muestra un chat activo por ventana. Reemplazar aquí es
-    // atómico y evita una fuga si unsubscribe y subscribe cruzan el socket.
-    this.#chatSubscription = subscription
-    return subscription
-  }
-
-  beginLegacyChatSubscription(chatId: string, pending?: PendingChatSubscription): ClientChatSubscription | undefined {
-    if (pending?.cancelled || this.socket.destroyed || this.#overloaded) return undefined
-    const current = this.#chatSubscription
-    if (current?.chatId === chatId && current.subscriptionId === null && current.replaying) return current
-    const subscription: ClientChatSubscription = {
-      chatId,
-      subscriptionId: null,
-      replaying: true,
-      pending: new Map(),
-      pendingBytes: 2,
-    }
-    this.#chatSubscription = subscription
-    return subscription
-  }
-
-  isCurrentChatSubscription(subscription: ClientChatSubscription): boolean {
-    return this.#chatSubscription === subscription && !this.socket.destroyed && !this.#overloaded
-  }
-
-  unsubscribeChat(chatId: string, subscriptionId?: string): boolean {
-    const cancelledPending = this.cancelPendingChatSubscriptions(chatId, subscriptionId)
-    const current = this.#chatSubscription
-    if (
-      current === undefined ||
-      current.chatId !== chatId ||
-      (subscriptionId !== undefined && current.subscriptionId !== subscriptionId)
-    ) {
-      return cancelledPending
-    }
-    this.#chatSubscription = undefined
-    return true
-  }
-
-  deliverChatEvent(chatId: string, seq: number, evento: DurableChatEvent): void {
-    const subscription = this.#chatSubscription
-    if (subscription === undefined || subscription.chatId !== chatId) return
-    if (!subscription.replaying) {
-      this.send({
-        t: 'chat-event',
-        id: chatId,
-        ...(subscription.subscriptionId === null ? {} : { subscriptionId: subscription.subscriptionId }),
-        seq,
-        evento,
-      })
-      return
-    }
-
-    // Cobra la notificación completa, no solo su payload: miles de ids/seq y
-    // envoltorios pequeños también consumen memoria mientras el replay espera.
-    const bytes = Buffer.byteLength(
-      JSON.stringify({
-        t: 'chat-event',
-        id: chatId,
-        ...(subscription.subscriptionId === null ? {} : { subscriptionId: subscription.subscriptionId }),
-        seq,
-        evento,
-      }),
-      'utf8',
-    )
-    const previous = subscription.pending.get(seq)
-    const separator = previous === undefined && subscription.pending.size > 0 ? 1 : 0
-    const nextBytes = subscription.pendingBytes - (previous?.bytes ?? 0) + bytes + separator
-    if (
-      nextBytes > MAX_CLIENT_QUEUE_BYTES ||
-      (previous === undefined && subscription.pending.size >= MAX_PENDING_CHAT_EVENTS)
-    ) {
-      this.overload('eventos de chat acumulados durante replay excedieron el límite')
-      return
-    }
-    subscription.pending.set(seq, { evento, bytes })
-    subscription.pendingBytes = nextBytes
-  }
-
-  deliverChatDelta(chatId: string, evento: Extract<ChatEvent, { t: 'texto-parcial' | 'pensamiento' }>): void {
-    const subscription = this.#chatSubscription
-    if (
-      subscription === undefined ||
-      subscription.chatId !== chatId ||
-      subscription.replaying ||
-      !this.hasCapability('ephemeral-chat-deltas')
-    ) {
-      return
-    }
-    this.send({
-      t: 'chat-delta',
-      id: chatId,
-      ...(subscription.subscriptionId === null ? {} : { subscriptionId: subscription.subscriptionId }),
-      evento,
-    })
-  }
-
-  async finishChatReplay(subscription: ClientChatSubscription, cursor: number): Promise<void> {
-    while (this.isCurrentChatSubscription(subscription)) {
-      // Extraer una ola mantiene los eventos que lleguen durante `drain` en un
-      // buffer nuevo. `replaying` solo cambia a false cuando ese buffer está
-      // vacío, sin ningún `await` entre la comprobación y el cambio de estado.
-      const pending = [...subscription.pending.entries()].sort(([left], [right]) => left - right)
-      subscription.pending.clear()
-      subscription.pendingBytes = 2
-      if (pending.length === 0) {
-        subscription.replaying = false
-        return
-      }
-
-      for (const [seq, { evento }] of pending) {
-        if (!this.isCurrentChatSubscription(subscription)) return
-        // Un evento persistido mientras se leía una página puede aparecer tanto
-        // en esa página como en el buffer vivo. El cursor autoritativo lo deduplica.
-        if (seq <= cursor) continue
-        if (
-          !(await this.sendControlFlowControlled({
-            t: 'chat-event',
-            id: subscription.chatId,
-            ...(subscription.subscriptionId === null ? {} : { subscriptionId: subscription.subscriptionId }),
-            seq,
-            evento,
-          }))
-        ) {
-          return
-        }
-        if (!this.isCurrentChatSubscription(subscription)) return
-        cursor = seq
-      }
-    }
   }
 
   async #runRequest(task: () => Promise<void>, bytes: number): Promise<void> {
@@ -738,49 +492,6 @@ export class Client {
   }
 }
 
-type ChatListPlan =
-  | { inline: true; pages: []; totalItems: number }
-  | { inline: false; pages: ChatInfo[][]; totalItems: number }
-  | { error: string }
-
-function planChatList(chats: ChatInfo[]): ChatListPlan {
-  if (chats.length > MAX_CHAT_LIST_TOTAL_ITEMS) {
-    return { error: `la lista excede ${MAX_CHAT_LIST_TOTAL_ITEMS} chats` }
-  }
-  const measured: Array<{ chat: ChatInfo; bytes: number }> = []
-  let totalBytes = 2
-  for (const [index, chat] of chats.entries()) {
-    const bytes = Buffer.byteLength(JSON.stringify(chat), 'utf8')
-    if (bytes + 2 > MAX_CHAT_LIST_PAGE_BYTES) {
-      return { error: `un chat excede ${MAX_CHAT_LIST_PAGE_BYTES} bytes serializados` }
-    }
-    totalBytes += bytes + (index === 0 ? 0 : 1)
-    if (totalBytes > MAX_CHAT_LIST_TOTAL_BYTES) {
-      return { error: `la lista de chats excede ${MAX_CHAT_LIST_TOTAL_BYTES} bytes` }
-    }
-    measured.push({ chat, bytes })
-  }
-  if (totalBytes <= MAX_CONTROL_BODY_LENGTH - 4_096) {
-    return { inline: true, pages: [], totalItems: chats.length }
-  }
-
-  const pages: ChatInfo[][] = []
-  let page: ChatInfo[] = []
-  let pageBytes = 2
-  for (const item of measured) {
-    const nextBytes = pageBytes + item.bytes + (page.length === 0 ? 0 : 1)
-    if (page.length >= MAX_CHAT_LIST_PAGE_ITEMS || nextBytes > MAX_CHAT_LIST_PAGE_BYTES) {
-      pages.push(page)
-      page = []
-      pageBytes = 2
-    }
-    page.push(item.chat)
-    pageBytes += item.bytes + (page.length === 1 ? 0 : 1)
-  }
-  if (page.length > 0) pages.push(page)
-  return { inline: false, pages, totalItems: chats.length }
-}
-
 type SessionListPlan =
   | { inline: true; pages: []; totalItems: number }
   | { inline: false; pages: SessionInfo[][]; totalItems: number }
@@ -845,12 +556,11 @@ export class IpcServer {
   #server: Server | undefined
   #clients = new Set<Client>()
   #unsubscribeChange: (() => void) | undefined
-  #unsubscribeChats: (() => void) | undefined
   #unsubscribeAtencion: (() => void) | undefined
   #unsubscribeRutinas: (() => void) | undefined
+  #unsubscribeIntentos: (() => void) | undefined
   #pausaAtencion: ReturnType<typeof setTimeout> | undefined
   #atencionPendiente = false
-  #enganchados = new Map<string, () => void>()
   #viewers = new Map<string, Set<Client>>()
   #controllers = new Map<string, Client>()
   #options: Required<Omit<IpcServerOptions, 'authToken'>> & { authToken?: string }
@@ -859,10 +569,11 @@ export class IpcServer {
 
   constructor(
     private readonly manager: SessionManager,
-    private readonly chats: ChatManager,
     options: IpcServerOptions = {},
     /** Sin ellas no se ofrece `routines`. */
     private readonly rutinas?: Rutinas,
+    /** Sin ellos no se ofrece `attempts`. */
+    private readonly intentos?: Intentos,
   ) {
     const positiveLimit = (value: number, label: string) => {
       if (!Number.isSafeInteger(value) || value < 1) throw new RangeError(`${label} debe ser un entero positivo`)
@@ -903,17 +614,17 @@ export class IpcServer {
         if (client.initialized) client.queueLatestTransfer(() => this.#sendSessions(client, sessions))
       }
     })
-    this.#unsubscribeChats = this.chats.onChange((chats) => {
-      for (const client of this.#clients) {
-        if (client.initialized) client.queueLatestTransfer(() => this.#sendChats(client, chats))
-      }
-    })
-
     this.#unsubscribeAtencion = this.manager.onAtencion(() => this.#difundirAtencion())
 
     this.#unsubscribeRutinas = this.rutinas?.onCambio(() => {
       for (const client of this.#clients) {
         if (client.hasCapability('routines')) void client.serializeTransfer(() => this.#sendRutinas(client))
+      }
+    })
+
+    this.#unsubscribeIntentos = this.intentos?.onCambio(() => {
+      for (const client of this.#clients) {
+        if (client.hasCapability('attempts')) void client.serializeTransfer(() => this.#sendIntentos(client))
       }
     })
 
@@ -927,12 +638,10 @@ export class IpcServer {
 
   async close(): Promise<void> {
     this.#unsubscribeChange?.()
-    this.#unsubscribeChats?.()
     this.#unsubscribeAtencion?.()
     this.#unsubscribeRutinas?.()
+    this.#unsubscribeIntentos?.()
     clearTimeout(this.#pausaAtencion)
-    for (const baja of this.#enganchados.values()) baja()
-    this.#enganchados.clear()
     for (const client of this.#clients) {
       client.detachAll()
       client.socket.destroy()
@@ -1006,25 +715,19 @@ export class IpcServer {
     return undefined
   }
 
-  /** Engancha un chat a la difusión de sus eventos, una sola vez por chat. */
-  #enganchar(chat: ChatSession): void {
-    if (this.#enganchados.has(chat.id)) return
-    this.#enganchados.set(
-      chat.id,
-      chat.onEvento((evento, seq) => {
-        if (seq !== null) {
-          if (!isDurableChatEvent(evento)) return
-          for (const client of this.#clients) {
-            if (client.initialized) client.deliverChatEvent(chat.id, seq, evento)
-          }
-          return
-        }
-        if (evento.t !== 'texto-parcial' && evento.t !== 'pensamiento') return
-        for (const client of this.#clients) {
-          if (client.initialized) client.deliverChatDelta(chat.id, evento)
-        }
-      }),
-    )
+  async #sendIntentos(client: Client): Promise<void> {
+    if (this.intentos === undefined || !client.hasCapability('attempts')) return
+    await client.sendControlFlowControlled({ t: 'attempts', encargos: this.intentos.estado() })
+  }
+
+  async #conIntentos<T>(client: Client, hacer: (intentos: Intentos) => T | Promise<T>): Promise<T> {
+    this.#requireCapability(client, 'attempts')
+    try {
+      return await hacer(this.intentos!)
+    } catch (error) {
+      if (error instanceof IntentoRechazado) throw new ProtocolFailure('UNKNOWN_RESOURCE', error.message)
+      throw error
+    }
   }
 
   #handleConnection(socket: Socket): void {
@@ -1187,14 +890,11 @@ export class IpcServer {
     }
     const negotiatedMinor = Math.min(message.protocol.minor, PROTOCOL_MINOR)
     let negotiated = SERVER_CAPABILITIES.filter((capability) => message.capabilities.includes(capability))
-    if (negotiatedMinor < 4) {
-      negotiated = negotiated.filter((capability) => capability !== 'managed-worktree-review')
+    if (negotiatedMinor >= 14) {
+      negotiated = negotiated.filter((capability) => capability !== 'sequenced-chat-replay')
     }
     if (negotiatedMinor < 6) {
       negotiated = negotiated.filter((capability) => capability !== 'authoritative-ui-commands')
-    }
-    if (negotiatedMinor < 7) {
-      negotiated = negotiated.filter((capability) => capability !== 'legacy-quarantine-maintenance')
     }
     if (negotiatedMinor < 8) {
       negotiated = negotiated.filter((capability) => capability !== 'session-attention')
@@ -1202,24 +902,18 @@ export class IpcServer {
     if (negotiatedMinor < 13 || this.rutinas === undefined) {
       negotiated = negotiated.filter((capability) => capability !== 'routines')
     }
+    if (negotiatedMinor < MINOR_INTENTOS || this.intentos === undefined) {
+      negotiated = negotiated.filter((capability) => capability !== 'attempts')
+    }
+    if (negotiatedMinor < MINOR_MESA) negotiated = negotiated.filter((capability) => capability !== 'desk')
     const offered = new Set(negotiated)
     // Las capabilities dependientes se negocian hacia abajo. Un peer que solo
     // conoce el nombre futuro no obtiene por accidente un contrato incompleto.
     if (!offered.has('request-response')) {
       negotiated = negotiated.filter(
         (capability) =>
-          capability !== 'authoritative-ui-commands' &&
-          capability !== 'legacy-quarantine-maintenance' &&
-          capability !== 'session-attention' &&
-          capability !== 'routines',
+          !['authoritative-ui-commands', 'session-attention', 'routines', 'attempts', 'desk'].includes(capability),
       )
-    }
-    if (!offered.has('agent-runtimes')) {
-      negotiated = negotiated.filter(
-        (capability) => capability !== 'managed-worktrees' && capability !== 'managed-worktree-review',
-      )
-    } else if (!offered.has('managed-worktrees')) {
-      negotiated = negotiated.filter((capability) => capability !== 'managed-worktree-review')
     }
     client.setCapabilities(negotiated)
     client.setProtocolMinor(negotiatedMinor)
@@ -1238,12 +932,6 @@ export class IpcServer {
       this.#fail(client, message.id, new ProtocolFailure('DUPLICATE_REQUEST', `request id repetido: ${message.id}`))
       return
     }
-    const pendingSubscription =
-      message.command.t === 'chat-subscribe'
-        ? client.registerChatSubscription(message.command.id, message.command.subscriptionId)
-        : message.command.t === 'chat-abrir'
-          ? client.registerChatSubscription(message.command.id, null)
-          : undefined
     const pendingPtyAttachment =
       message.command.t === 'attach' ? client.registerPtyAttachment(message.command.id) : undefined
     // La invalidación ocurre al DECODIFICAR el control, no cuando su task
@@ -1254,7 +942,7 @@ export class IpcServer {
     }
     const task = async () => {
       try {
-        const result = await this.#handleCommand(client, message.command, pendingSubscription, pendingPtyAttachment)
+        const result = await this.#handleCommand(client, message.command, pendingPtyAttachment)
         client.send(
           result === undefined
             ? { t: 'response', id: message.id, ok: true }
@@ -1262,15 +950,11 @@ export class IpcServer {
         )
       } catch (error) {
         this.#fail(client, message.id, error)
-      } finally {
-        if (pendingSubscription !== undefined) client.finishPendingChatSubscription(pendingSubscription)
       }
     }
     const bytes = encodeControl(message).length
-    const enqueued = PRIORITY_COMMANDS.has(message.command.t)
-      ? client.enqueuePriority(bytes, task)
-      : client.enqueue(bytes, task)
-    if (!enqueued && pendingSubscription !== undefined) client.finishPendingChatSubscription(pendingSubscription)
+    if (PRIORITY_COMMANDS.has(message.command.t)) client.enqueuePriority(bytes, task)
+    else client.enqueue(bytes, task)
   }
 
   #fail(client: Client, id: string, error: unknown): void {
@@ -1300,69 +984,7 @@ export class IpcServer {
     if (error instanceof PtyWriteQueueCompatibilityError) {
       return new ProtocolFailure('UNSUPPORTED_CAPABILITY', error.message)
     }
-    if (error instanceof AgentHostError) {
-      if (error.code === 'UNKNOWN_RUNTIME') return new ProtocolFailure('UNKNOWN_RUNTIME', error.message)
-      if (error.code === 'UNSUPPORTED_CAPABILITY') return new ProtocolFailure('UNSUPPORTED_CAPABILITY', error.message)
-      if (error.code === 'RUNTIME_UNAVAILABLE') return new ProtocolFailure('RUNTIME_UNAVAILABLE', error.message, true)
-      if (error.code === 'MANAGED_WORKTREE_REQUIRED') {
-        return new ProtocolFailure('MANAGED_WORKTREE_REQUIRED', error.message)
-      }
-    }
-    if (error instanceof WorktreeError && error.code === 'NOT_A_GIT_REPOSITORY') {
-      return new ProtocolFailure('NOT_A_GIT_REPOSITORY', error.message)
-    }
-    if (
-      error instanceof WorktreeError &&
-      ['WORKTREE_INIT_CONFLICT', 'UNSAFE_DATA_ROOT', 'RESOURCE_LIMIT', 'INVALID_WORKTREE_BINDING'].includes(error.code)
-    ) {
-      return new ProtocolFailure('MANAGED_WORKTREE_REQUIRED', error.message)
-    }
-    if (error instanceof WorktreeError && error.code === 'WORKTREE_EMPTY_REPOSITORY') {
-      return new ProtocolFailure('WORKTREE_EMPTY_REPOSITORY', error.message)
-    }
-    if (error instanceof WorktreeError && error.code === 'WORKTREE_SOURCE_CHANGED') {
-      return new ProtocolFailure('WORKTREE_SOURCE_CHANGED', error.message, true)
-    }
     return new ProtocolFailure('INTERNAL_ERROR', error instanceof Error ? error.message : String(error))
-  }
-
-  async #sendChats(client: Client, chats: ChatInfo[]): Promise<void> {
-    const listId = randomBytes(16).toString('hex')
-    const plan = planChatList(chats)
-    if ('error' in plan) {
-      const message: ServerMessage = client.hasCapability('paged-chat-list')
-        ? { t: 'chat-list-error', listId, code: 'OVERLOADED', message: plan.error, retryable: false }
-        : { t: 'protocol-error', code: 'OVERLOADED', message: plan.error, retryable: false }
-      await client.sendControlFlowControlled(message)
-      return
-    }
-    if (plan.inline) {
-      await client.sendControlFlowControlled({ t: 'chats', chats })
-      return
-    }
-    if (!client.hasCapability('paged-chat-list')) {
-      await client.sendControlFlowControlled({
-        t: 'protocol-error',
-        code: 'OVERLOADED',
-        message: 'la lista requiere paginación no negociada por el cliente',
-        retryable: false,
-      })
-      return
-    }
-    for (const [page, items] of plan.pages.entries()) {
-      if (
-        !(await client.sendControlFlowControlled({
-          t: 'chats-page',
-          listId,
-          page,
-          totalItems: plan.totalItems,
-          hasMore: page + 1 < plan.pages.length,
-          chats: items,
-        }))
-      ) {
-        return
-      }
-    }
   }
 
   async #sendSessions(client: Client, sessions: SessionInfo[]): Promise<void> {
@@ -1407,7 +1029,6 @@ export class IpcServer {
   async #handleCommand(
     client: Client,
     message: ClientCommand,
-    pendingSubscription?: PendingChatSubscription,
     pendingPtyAttachment?: PendingPtyAttachment,
   ): Promise<ResponseResult | undefined> {
     switch (message.t) {
@@ -1416,6 +1037,7 @@ export class IpcServer {
           await this.#sendSessions(client, this.manager.list())
           await this.#sendAtencion(client)
           await this.#sendRutinas(client)
+          await this.#sendIntentos(client)
         })
         return
 
@@ -1599,6 +1221,12 @@ export class IpcServer {
         this.#requireCapability(client, 'session-attention')
         this.manager.get(message.id)?.recibirSenal({ tipo: 'visto', seq: message.seq })
         return
+      case 'peek':
+        this.#requireCapability(client, 'desk')
+        return { type: 'peek', ...(await this.manager.vistazo(message.id)) }
+      case 'reply':
+        this.#requireCapability(client, 'desk')
+        return { type: 'reply', rechazo: await this.manager.responder(message.id, message) }
       case 'routine-set':
         return this.#conRutinas(client, (rutinas) =>
           message.huella === null
@@ -1612,257 +1240,31 @@ export class IpcServer {
       case 'inbox-seen':
         return this.#conRutinas(client, (rutinas) => rutinas.vista(message.id))
 
+      case 'attempt-plan': {
+        const plan = await this.#conIntentos(client, (intentos) => intentos.planear(message.proyecto))
+        return { type: 'attempt-plan', plan }
+      }
+      case 'attempt-start':
+        await this.#conIntentos(client, (intentos) => intentos.empezar(message))
+        return
+      case 'attempt-review': {
+        const intento = await this.#conIntentos(client, (intentos) => intentos.revisar(message.id))
+        return { type: 'attempt-review', intento }
+      }
+      case 'attempt-discard':
+        await this.#conIntentos(client, (intentos) => intentos.descartar(message.id, message.marca))
+        return
+      case 'attempt-seen':
+        await this.#conIntentos(client, (intentos) => intentos.marcarVisto(message.encargo))
+        return
+
       case 'chat-list':
-        await client.serializeTransfer(async () => this.#sendChats(client, await this.chats.listar()))
-        return
-      case 'legacy-quarantine-summary':
-      case 'legacy-quarantine-purge': {
-        this.#requireCapability(client, 'legacy-quarantine-maintenance')
-        try {
-          const summary = legacyOrphanQuarantineSummarySchema.parse(
-            message.t === 'legacy-quarantine-summary'
-              ? await this.chats.resumenCuarentenaLegacyHuerfana()
-              : await this.chats.purgarCuarentenaLegacyHuerfana(),
-          )
-          return { type: 'legacy-quarantine-summary', ...summary }
-        } catch (error) {
-          throw legacyQuarantineMaintenanceFailure(error) ?? error
-        }
-      }
-      case 'runtime-list':
-        this.#requireCapability(client, 'agent-runtimes')
-        return { type: 'runtime-list', runtimes: this.chats.runtimes() }
-      case 'runtime-probe':
-        this.#requireCapability(client, 'agent-runtimes')
-        return {
-          type: 'runtime-probe',
-          probes: await this.chats.probeRuntimes(message.runtimeId, message.profile ?? 'managed-safe'),
-        }
-      case 'worktree-source-inspect':
-        this.#requireCapability(client, 'managed-worktree-review')
-        return this.chats.inspectWorktreeSource(message.cwd)
-      case 'worktree-source-init':
-        this.#requireCapability(client, 'managed-worktree-review')
-        this.#requireProtocolMinor(client, 5, 'worktree-source-init requiere protocolo 3.5')
-        return this.chats.initializeWorktreeSource(message.cwd)
-      case 'worktree-diff': {
-        this.#requireCapability(client, 'managed-worktree-review')
-        const review = await this.chats.worktreeDiff(message.id)
-        if (review === undefined) throw new ProtocolFailure('UNKNOWN_RESOURCE', `chat desconocido: ${message.id}`)
-        return review
-      }
-      case 'chat-create': {
-        this.#requireCapability(client, 'agent-runtimes')
-        if (message.profile === 'managed-safe') this.#requireCapability(client, 'managed-worktrees')
-        if (message.trackedChangesConsent !== undefined) {
-          this.#requireCapability(client, 'managed-worktree-review')
-        }
-        const chat = await this.chats.crear({
-          cwd: message.cwd,
-          prompt: message.prompt,
-          runtimeId: message.runtimeId,
-          profile: message.profile,
-          trackedChangesConsent: message.trackedChangesConsent,
+        // Sin respuesta, fi anterior a 3.14 daría por dudoso a este daemon y no podría relevarlo.
+        await client.serializeTransfer(async () => {
+          await client.sendControlFlowControlled({ t: 'chats', chats: [] })
         })
-        this.#enganchar(chat)
-        if (!client.hasCapability('chat-subscriptions')) {
-          const subscription = client.beginLegacyChatSubscription(chat.id)
-          if (subscription !== undefined) await client.finishChatReplay(subscription, 0)
-        }
-        if (message.prompt.trim() !== '') {
-          try {
-            await chat.iniciar(message.prompt)
-          } catch (error) {
-            // `iniciar` solo rechaza antes de la frontera durable. Retirar el
-            // chat vacío evita que un retry del formulario deje múltiples
-            // filas/worktrees fantasma. El worktree y su rama se conservan,
-            // igual que en cualquier borrado explícito.
-            try {
-              await this.chats.borrar(chat.id)
-            } catch (cleanupError) {
-              throw new Error(
-                `no se aceptó el prompt inicial y no se pudo retirar el chat vacío: ${cleanupError instanceof Error ? cleanupError.message : String(cleanupError)}`,
-                { cause: error },
-              )
-            }
-            throw error
-          }
-        }
-        return { type: 'chat-created', chat: chat.info() }
-      }
-      case 'chat-input': {
-        const chat = await this.#chat(message.id)
-        this.#enganchar(chat)
-        await chat.iniciar(message.texto)
-        return
-      }
-      case 'chat-abrir': {
-        if (client.hasCapability('chat-subscriptions')) {
-          throw new ProtocolFailure(
-            'UNSUPPORTED_CAPABILITY',
-            'chat-abrir legacy no crea una suscripción; usa chat-subscribe',
-          )
-        }
-        this.#requireCapability(client, 'sequenced-chat-replay')
-        if (pendingSubscription === undefined) {
-          throw new ProtocolFailure('INTERNAL_ERROR', 'falta el intento legacy registrado de suscripción')
-        }
-        const chat = await this.#chat(message.id)
-        this.#enganchar(chat)
-        const subscription = client.beginLegacyChatSubscription(chat.id, pendingSubscription)
-        if (subscription === undefined) return
-        const cursor = message.afterSeq ?? 0
-        try {
-          const page = await chat.transcriptPage(cursor, message.limit)
-          if (!client.isCurrentChatSubscription(subscription)) return
-          if (page.nextSeq < cursor || (page.hasMore && page.nextSeq <= cursor)) {
-            throw new ProtocolFailure('INTERNAL_ERROR', 'el cursor del transcript no avanzó de forma monotónica')
-          }
-          const eventos = requireDurableEvents(page.eventos)
-          if (!(await client.sendControlFlowControlled({ t: 'chat-transcript', id: chat.id, ...page, eventos }))) return
-          if (!page.hasMore) await client.finishChatReplay(subscription, page.nextSeq)
-        } catch (error) {
-          client.unsubscribeChat(chat.id)
-          throw error
-        }
-        return
-      }
-      case 'chat-subscribe': {
-        this.#requireCapability(client, 'chat-subscriptions')
-        if (pendingSubscription === undefined) {
-          throw new ProtocolFailure('INTERNAL_ERROR', 'falta el intento registrado de suscripción')
-        }
-        const chat = await this.#chat(message.id)
-        this.#enganchar(chat)
-        const subscription = client.beginChatSubscription(chat.id, message.subscriptionId, pendingSubscription)
-        if (subscription === undefined) return
-        if (message.replay?.kind === 'tail') {
-          this.#requireCapability(client, 'backward-chat-pagination')
-          try {
-            const tail = await chat.transcriptTail(message.limit)
-            if (!client.isCurrentChatSubscription(subscription)) return
-            const eventos = requireDurableEvents(tail.eventos)
-            const lastSeq = tail.secuencias.at(-1)
-            if (
-              tail.eventos.length !== tail.secuencias.length ||
-              (tail.eventos.length === 0 && tail.throughSeq !== 0) ||
-              (tail.eventos.length > 0 && lastSeq !== tail.throughSeq)
-            ) {
-              throw new ProtocolFailure('INTERNAL_ERROR', 'el tail del transcript no coincide con su high-watermark')
-            }
-            if (
-              !(await client.sendControlFlowControlled({
-                t: 'chat-tail',
-                id: chat.id,
-                subscriptionId: subscription.subscriptionId,
-                eventos,
-                secuencias: tail.secuencias,
-                throughSeq: tail.throughSeq,
-                hasOlder: tail.hasOlder,
-              }))
-            ) {
-              return
-            }
-            await client.finishChatReplay(subscription, tail.throughSeq)
-          } catch (error) {
-            client.unsubscribeChat(chat.id, subscription.subscriptionId)
-            throw error
-          }
-          return
-        }
-        let cursor = message.afterSeq ?? 0
-        try {
-          while (client.isCurrentChatSubscription(subscription)) {
-            const page = await chat.transcriptPage(cursor, message.limit)
-            if (!client.isCurrentChatSubscription(subscription)) return
-            if (page.nextSeq < cursor || (page.hasMore && page.nextSeq <= cursor)) {
-              throw new ProtocolFailure('INTERNAL_ERROR', 'el cursor del transcript no avanzó de forma monotónica')
-            }
-            const eventos = requireDurableEvents(page.eventos)
-            if (
-              !(await client.sendControlFlowControlled({
-                t: 'chat-transcript',
-                id: chat.id,
-                subscriptionId: subscription.subscriptionId,
-                ...page,
-                eventos,
-              }))
-            ) {
-              return
-            }
-            cursor = page.nextSeq
-            if (!page.hasMore) break
-          }
-          await client.finishChatReplay(subscription, cursor)
-        } catch (error) {
-          client.unsubscribeChat(chat.id, subscription.subscriptionId)
-          throw error
-        }
-        return
-      }
-      case 'chat-history-before': {
-        this.#requireCapability(client, 'backward-chat-pagination')
-        const chat = await this.#chat(message.id)
-        const page = await chat.transcriptBefore(message.beforeSeq, message.limit)
-        return {
-          type: 'chat-history-page',
-          id: chat.id,
-          beforeSeq: page.beforeSeq,
-          eventos: requireDurableEvents(page.eventos),
-          secuencias: page.secuencias,
-          hasOlder: page.hasOlder,
-        }
-      }
-      case 'chat-unsubscribe':
-        this.#requireCapability(client, 'chat-subscriptions')
-        client.unsubscribeChat(message.id, message.subscriptionId)
-        return
-      case 'chat-aprobar': {
-        const chat = await this.#chat(message.id)
-        const accepted = await chat.responder(
-          message.aprobacionId,
-          message.permitir
-            ? { permitir: true }
-            : { permitir: false, razon: message.razon ?? 'denegado por el usuario' },
-        )
-        if (!accepted) {
-          throw new ProtocolFailure('UNKNOWN_RESOURCE', `aprobación vencida o desconocida: ${message.aprobacionId}`)
-        }
-        return
-      }
-      case 'chat-responder': {
-        const chat = await this.#chat(message.id)
-        const accepted = await chat.responder(message.preguntaId, {
-          permitir: true,
-          respuesta: message.respuesta,
-          esRespuesta: true,
-        })
-        if (!accepted) {
-          throw new ProtocolFailure('UNKNOWN_RESOURCE', `pregunta vencida o desconocida: ${message.preguntaId}`)
-        }
-        return
-      }
-      case 'chat-detener':
-        ;(await this.#chat(message.id)).detener()
-        return
-      case 'chat-renombrar':
-        ;(await this.#chat(message.id)).renombrar(message.name)
-        return
-      case 'chat-borrar':
-        // La suscripción sigue viva si el borrado durable falla. Cortarla antes
-        // del commit dejaba ventanas con un chat seleccionado pero muerto.
-        await this.chats.borrar(message.id)
-        for (const connected of this.#clients) connected.unsubscribeChat(message.id)
-        this.#enganchados.get(message.id)?.()
-        this.#enganchados.delete(message.id)
         return
     }
-  }
-
-  async #chat(id: string): Promise<ChatSession> {
-    const chat = await this.chats.obtener(id)
-    if (!chat) throw new ProtocolFailure('UNKNOWN_RESOURCE', `chat desconocido: ${id}`)
-    return chat
   }
 
   #requireCapability(client: Client, capability: ProtocolCapability): void {

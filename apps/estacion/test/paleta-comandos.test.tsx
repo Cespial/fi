@@ -95,6 +95,36 @@ describe('paleta de comandos', () => {
     }
   })
 
+  it('«Dictar» enseña cómo hablarle a otro con el primer proyecto; sin proyectos, no', () => {
+    const comandos = [comando('dictar', { titulo: 'Dictar', atajo: '⌘ derecha' })]
+    const { cambiar } = montar({ comandos })
+    expect(opciones()).toEqual(['Dictar⌘ derecha'])
+    const deProyectos = (...nombres: string[]) =>
+      ({ proyectos: nombres.map((nombre) => ({ id: nombre, nombre })) }) as unknown as PropsProyectos
+    cambiar({ deProyectos: deProyectos('Tribai', 'Gobia') })
+    expect(opciones()).toEqual(['Dictar, o «dile a Tribai…»⌘ derecha'])
+    fireEvent.change(campo(), { target: { value: 'dile a' } })
+    expect(elegido()).toHaveTextContent('Dictar')
+    cambiar({ deProyectos: deProyectos() })
+    expect(screen.queryByRole('option')).not.toBeInTheDocument()
+  })
+
+  it('las columnas miden lo mismo en todas las filas, sin pasar de un tope', () => {
+    const lista = () => screen.getByRole('listbox').style
+    const filas = (titulo: string) => [
+      comando('a', { titulo, detalle: '~/a', estado: '2 de 5' }),
+      comando('b', { titulo: 'Corto', detalle: '~/mas/larga', estado: 'ayer' }),
+    ]
+    const { cambiar } = montar({ comandos: filas('x'.repeat(40)) })
+    expect(lista().getPropertyValue('--ancho-titulo')).toBe('40ch')
+    expect(lista().getPropertyValue('--ancho-detalle')).toBe('11ch')
+    expect(lista().getPropertyValue('--ancho-estado')).toBe('6ch')
+    cambiar({ comandos: filas('x'.repeat(150)) })
+    expect(lista().getPropertyValue('--ancho-titulo')).toBe('60ch')
+    cambiar({ comandos: filas('x') })
+    expect(lista().getPropertyValue('--ancho-titulo')).toBe('30ch')
+  })
+
   it('las flechas dan la vuelta', () => {
     montar({ comandos: [comando('Uno'), comando('Dos')] })
     tecla('ArrowDown')
@@ -557,9 +587,11 @@ describe('proyectos', () => {
     expect(pintado.textContent).toHaveLength(401)
   })
 
-  it('sin proyectos dice dónde añadirlos', () => {
+  it('sin proyectos dice qué son y cómo empezar', () => {
     abrir({ proyectos: [] })
-    expect(screen.getByRole('status')).toHaveTextContent('Sin proyectos. Añádelos en ~/.fi/config.json')
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'Un proyecto es una carpeta con sus agentes, sus comandos y sus pruebas. Entra en la suya con cd',
+    )
     expect(screen.queryByRole('button')).not.toBeInTheDocument()
   })
 

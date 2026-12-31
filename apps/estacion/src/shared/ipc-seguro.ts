@@ -2,6 +2,17 @@
 // Chromium. El entrypoint raíz también exporta socket-path/frames y arrastraría
 // built-ins de Node al bundle del renderer.
 import { MAX_SESSION_ATTENTION_ITEMS, sessionAttentionSchema } from '../../../../packages/protocol/src/atencion.js'
+import { respuestaSchema, type Rechazo } from '../../../../packages/protocol/src/mesa.js'
+import {
+  encargarSchema,
+  encargoVistaSchema,
+  intentoIdSchema,
+  intentoVistaSchema,
+  MAX_ENCARGOS_GUARDADOS,
+  planSchema,
+  type IntentoVista,
+  type PlanDeIntentos,
+} from '../../../../packages/protocol/src/intentos.js'
 import { MAX_RUTINAS_EN_TOTAL } from '../../../../packages/protocol/src/proyectos.js'
 import {
   entradaIdSchema,
@@ -11,16 +22,7 @@ import {
   rutinaIdSchema,
   rutinaVistaSchema,
 } from '../../../../packages/protocol/src/rutinas.js'
-import { approvalContextSchema } from '../../../../packages/protocol/src/chat.js'
-import { trackedChangesConsentSchema } from '../../../../packages/protocol/src/worktree.js'
-import {
-  MAX_CHAT_LIST_TOTAL_ITEMS,
-  MAX_PTY_COLUMNS,
-  MAX_PTY_ROWS,
-  MAX_PTY_SNAPSHOT_BYTES,
-  MAX_TRANSCRIPT_PAGE_BYTES,
-  MAX_TRANSCRIPT_PAGE_EVENTS,
-} from '../../../../packages/protocol/src/version.js'
+import { MAX_PTY_COLUMNS, MAX_PTY_ROWS, MAX_PTY_SNAPSHOT_BYTES } from '../../../../packages/protocol/src/version.js'
 import {
   esArranqueGlobal,
   esListaDeAgentes,
@@ -29,7 +31,16 @@ import {
   esTema,
   MAX_BYTES_ARRANQUE,
 } from './config-tipos.js'
+import { esTandaConversaciones, MAX_CONSULTA } from './conversaciones.js'
 import { esDictadoConfig, esEventoDictado, esIdDictado } from './dictado.js'
+import {
+  esCarpetaDeEncargos,
+  esEstadoEncargos,
+  esFirmaDeEncargo,
+  esHuellaDeEncargo,
+  esIdDeEncargo,
+  esTextoParaGrok,
+} from './encargos.js'
 
 const ID_INTERNO = /^[a-f0-9]{16}$/
 const CODIGOS_PROTOCOLO = new Set([
@@ -40,19 +51,12 @@ const CODIGOS_PROTOCOLO = new Set([
   'AUTHENTICATION_FAILED',
   'DUPLICATE_REQUEST',
   'UNKNOWN_RESOURCE',
-  'UNKNOWN_RUNTIME',
   'UNSUPPORTED_CAPABILITY',
-  'RUNTIME_UNAVAILABLE',
-  'MANAGED_WORKTREE_REQUIRED',
-  'NOT_A_GIT_REPOSITORY',
-  'WORKTREE_SOURCE_CHANGED',
-  'WORKTREE_EMPTY_REPOSITORY',
   'OVERLOADED',
   'INTERNAL_ERROR',
   'CLIENT_DISCONNECTED',
   'REQUEST_TIMEOUT',
   'REQUEST_OUTCOME_UNKNOWN',
-  'LEGACY_QUARANTINE_PURGE_INCOMPLETE',
 ])
 
 export interface EstacionErrorPayload {
@@ -60,6 +64,9 @@ export interface EstacionErrorPayload {
   code: string | null
   retryable: boolean
 }
+
+/** De una respuesta desde la mesa; `null` = escrita. `sin-conexion`: no se sabe si llegó a escribirse. */
+export type ResultadoDeRespuesta = Rechazo | 'sin-conexion' | null
 
 const NOMBRE_ERROR_ESTACION = 'EstacionError'
 const PREFIJO_ERROR_ESTACION = '[ESTACION_ERROR_V1'
@@ -123,11 +130,9 @@ export function mensajeErrorEstacion(error: unknown): string {
 }
 
 export const MAX_TEXTO_TERMINAL = 1024 * 1024
-export const MAX_TEXTO_CHAT = 256 * 1024
-export const MAX_RESPUESTA_CHAT = 64 * 1024
+/** Un comando o un mensaje de error. */
+export const MAX_TEXTO_CORTO = 64 * 1024
 export const MAX_SNAPSHOT_TERMINAL = MAX_PTY_SNAPSHOT_BYTES
-export const MAX_TRANSCRIPT_CHAT = MAX_TRANSCRIPT_PAGE_BYTES
-export const MAX_EVENTOS_TRANSCRIPT_RENDERER = MAX_TRANSCRIPT_PAGE_EVENTS
 /** Debe coincidir con MAX_SESSION_LIST_TOTAL_ITEMS del protocolo. */
 export const MAX_SESIONES_RENDERER = 10_000
 export const MAX_LISTA_SESIONES_RENDERER = 8 * 1024 * 1024
@@ -209,18 +214,6 @@ function esIdInterno(valor: unknown): valor is string {
   return typeof valor === 'string' && ID_INTERNO.test(valor)
 }
 
-function esIdProveedor(valor: unknown): valor is string {
-  return esCadenaVisible(valor, 256) && valor.length > 0
-}
-
-function esRuntimeId(valor: unknown): valor is string {
-  return typeof valor === 'string' && /^[a-z0-9][a-z0-9-]{0,63}$/.test(valor)
-}
-
-function esPerfil(valor: unknown): valor is 'managed-safe' | 'native-compat' {
-  return valor === 'managed-safe' || valor === 'native-compat'
-}
-
 function esNombre(valor: unknown, maximo = 256): valor is string | null {
   return valor === null || esCadenaVisible(valor, maximo)
 }
@@ -238,7 +231,7 @@ function esCreateOptions(valor: unknown): boolean {
   if (!esRegistro(valor)) return false
   return (
     esRutaAbsoluta(valor.cwd) &&
-    (valor.command === null || (esCadena(valor.command, MAX_RESPUESTA_CHAT) && !valor.command.includes('\0'))) &&
+    (valor.command === null || (esCadena(valor.command, MAX_TEXTO_CORTO) && !valor.command.includes('\0'))) &&
     esColumnasPty(valor.cols) &&
     esFilasPty(valor.rows) &&
     (valor.prefill === undefined || (valor.command === null && esPrefill(valor.prefill))) &&
@@ -247,6 +240,9 @@ function esCreateOptions(valor: unknown): boolean {
   )
 }
 
+export const esPlanDeIntentos = (valor: unknown): valor is PlanDeIntentos => planSchema.safeParse(valor).success
+export const esIntentoVista = (valor: unknown): valor is IntentoVista => intentoVistaSchema.safeParse(valor).success
+
 const esReferenciaDeRutina = (proyecto: unknown, rutina: unknown): boolean =>
   rutinaIdSchema.safeParse(proyecto).success && rutinaIdSchema.safeParse(rutina).success
 
@@ -254,32 +250,39 @@ const esReferenciaDeRutina = (proyecto: unknown, rutina: unknown): boolean =>
 export function validarIpcDesdeRenderer(canal: string, args: readonly unknown[]): boolean {
   switch (canal) {
     case 'estacion:list':
-    case 'estacion:chat-list':
-    case 'estacion:runtime-list':
-    case 'estacion:legacy-quarantine-summary':
-    case 'estacion:legacy-quarantine-purge':
     case 'estacion:accessibility-support-enabled':
     case 'estacion:config-pedir':
     case 'estacion:portapapeles-leer':
-    case 'estacion:elegir-directorio':
     case 'estacion:admite-arranque':
+    case 'estacion:admite-mesa':
     case 'estacion:actualizacion-pendiente':
     case 'estacion:actualizacion-terminar':
     case 'estacion:dictado-disponible':
+    case 'estacion:grok-disponible':
+    case 'estacion:config-abrir':
       return args.length === 0
-    case 'estacion:runtime-probe':
-      return (
-        args.length === 0 ||
-        (args.length === 1 && esRuntimeId(args[0])) ||
-        (args.length === 2 && (args[0] === null || esRuntimeId(args[0])) && esPerfil(args[1]))
-      )
-    case 'estacion:worktree-source-inspect':
-    case 'estacion:worktree-source-init':
+    case 'estacion:enviar-a-grok':
+      return args.length === 1 && esTextoParaGrok(args[0])
+    case 'estacion:encargos-mirar':
+      return args.length === 1 && (args[0] === null || esIdDeEncargo(args[0]))
+    case 'estacion:encargo-copiar':
+      return args.length === 2 && esIdDeEncargo(args[0]) && esHuellaDeEncargo(args[1])
+    case 'estacion:encargo-visto':
+      return args.length === 2 && esIdDeEncargo(args[0]) && esFirmaDeEncargo(args[1])
+    case 'estacion:proyecto-anadir':
+      return args.length === 2 && esRutaAbsoluta(args[0]) && huellaSchema.safeParse(args[1]).success
+    case 'estacion:proyecto-quitar':
+      return args.length === 2 && rutinaIdSchema.safeParse(args[0]).success && esCadena(args[1], 1_024)
     case 'estacion:rama-git':
+    case 'estacion:proyecto-mirar':
       return args.length === 1 && esRutaAbsoluta(args[0])
-    case 'estacion:worktree-diff':
     case 'estacion:ultimo-comando':
+    case 'estacion:mesa-vistazo':
       return args.length === 1 && esIdInterno(args[0])
+    case 'estacion:mesa-responder':
+      return args.length === 2 && esIdInterno(args[0]) && respuestaSchema.safeParse(args[1]).success
+    case 'estacion:atencion-vista':
+      return args.length === 2 && esIdInterno(args[0]) && Number.isSafeInteger(args[1]) && Number(args[1]) >= 0
     case 'estacion:create':
       return args.length === 1 && esCreateOptions(args[0])
     case 'estacion:attach':
@@ -288,23 +291,11 @@ export function validarIpcDesdeRenderer(canal: string, args: readonly unknown[])
     case 'estacion:detach':
     case 'estacion:kill':
     case 'estacion:clear':
-    case 'estacion:chat-detener':
-    case 'estacion:chat-borrar':
       return args.length === 1 && esIdInterno(args[0])
     case 'estacion:attached-ack':
       return args.length === 2 && esIdInterno(args[0]) && esSecuenciaPty(args[1])
     case 'estacion:output-ack':
       return args.length === 3 && esIdInterno(args[0]) && esSecuenciaPty(args[1]) && esSecuenciaPty(args[2])
-    case 'estacion:chat-suscribir':
-      return (
-        args.length === 2 &&
-        esIdInterno(args[0]) &&
-        (args[1] === null || (Number.isSafeInteger(args[1]) && Number(args[1]) >= 0))
-      )
-    case 'estacion:chat-history-before':
-      return args.length === 2 && esIdInterno(args[0]) && Number.isSafeInteger(args[1]) && Number(args[1]) > 0
-    case 'estacion:chat-desuscribir':
-      return args.length === 1 && esIdInterno(args[0])
     case 'estacion:input':
       return args.length === 2 && esIdInterno(args[0]) && esCadenaUtf8(args[1], MAX_TEXTO_TERMINAL)
     case 'estacion:input-bytes':
@@ -315,31 +306,7 @@ export function validarIpcDesdeRenderer(canal: string, args: readonly unknown[])
         args[1].byteLength <= MAX_TEXTO_TERMINAL
       )
     case 'estacion:rename':
-    case 'estacion:chat-renombrar':
       return args.length === 2 && esIdInterno(args[0]) && esNombre(args[1])
-    case 'estacion:chat-create':
-      return (
-        (args.length === 4 || args.length === 5) &&
-        esRutaAbsoluta(args[0]) &&
-        esCadena(args[1], MAX_TEXTO_CHAT) &&
-        esRuntimeId(args[2]) &&
-        esPerfil(args[3]) &&
-        (args.length === 4 || args[4] === null || trackedChangesConsentSchema.safeParse(args[4]).success)
-      )
-    case 'estacion:chat-input':
-      return args.length === 2 && esIdInterno(args[0]) && esCadena(args[1], MAX_TEXTO_CHAT)
-    case 'estacion:chat-aprobar':
-      return (
-        args.length === 4 &&
-        esIdInterno(args[0]) &&
-        esIdProveedor(args[1]) &&
-        typeof args[2] === 'boolean' &&
-        (args[3] === null || esCadena(args[3], MAX_RESPUESTA_CHAT))
-      )
-    case 'estacion:chat-responder':
-      return (
-        args.length === 3 && esIdInterno(args[0]) && esIdProveedor(args[1]) && esCadena(args[2], MAX_RESPUESTA_CHAT)
-      )
     case 'estacion:dictado-empezar':
       return (
         args.length === 3 &&
@@ -360,6 +327,29 @@ export function validarIpcDesdeRenderer(canal: string, args: readonly unknown[])
       return args.length === 3 && esReferenciaDeRutina(args[0], args[1]) && huellaSchema.safeParse(args[2]).success
     case 'estacion:bandeja-vista':
       return args.length === 1 && entradaIdSchema.safeParse(args[0]).success
+    case 'estacion:conversaciones-buscar':
+      return (
+        args.length === 3 &&
+        Number.isSafeInteger(args[0]) &&
+        (args[1] === null || esCadena(args[1], MAX_CONSULTA)) &&
+        (args[2] === null || esRutaAbsoluta(args[2]))
+      )
+    case 'estacion:intentos-plan':
+      return args.length === 1 && rutinaIdSchema.safeParse(args[0]).success
+    case 'estacion:intentos-empezar': {
+      const [proyecto, huella, agentes, encargo] = args
+      const pedido = { t: 'attempt-start', proyecto, huella, agentes, encargo }
+      return args.length === 4 && encargarSchema.safeParse(pedido).success
+    }
+    case 'estacion:intento-revisar':
+    case 'estacion:intentos-vistos':
+      return args.length === 1 && intentoIdSchema.safeParse(args[0]).success
+    case 'estacion:intento-descartar':
+      return (
+        args.length === 2 &&
+        intentoIdSchema.safeParse(args[0]).success &&
+        intentoVistaSchema.shape.marca.safeParse(args[1]).success
+      )
     case 'estacion:visibles':
       return args.length === 1 && Array.isArray(args[0]) && args[0].length <= MAX_VISIBLES && args[0].every(esIdInterno)
     case 'estacion:origenes':
@@ -382,16 +372,12 @@ export function validarIpcDesdeRenderer(canal: string, args: readonly unknown[])
         args[0].length <= MAX_CARPETAS_CONSULTA &&
         args[0].every(esRutaAbsoluta)
       )
-    case 'estacion:notificar':
-      return (
-        args.length === 3 && esCadenaVisible(args[0], 512) && esCadena(args[1], 4096) && typeof args[2] === 'boolean'
-      )
     case 'estacion:abrir-url':
       return args.length === 1 && esCadena(args[0], 2048)
     case 'estacion:menu-contextual':
       return args.length === 1 && typeof args[0] === 'boolean'
     case 'estacion:menu-fila':
-      return args.length === 2 && (args[0] === 'chat' || args[0] === 'terminal') && esIdInterno(args[1])
+      return args.length === 1 && esIdInterno(args[0])
     case 'estacion:portapapeles-escribir':
       return args.length === 1 && esCadenaUtf8(args[0], MAX_TEXTO_TERMINAL)
     default:
@@ -415,38 +401,10 @@ function esSessionInfo(valor: unknown): boolean {
     esRutaAbsoluta(valor.cwd) &&
     esCadena(valor.title, 4096) &&
     esRutaAbsoluta(valor.liveCwd) &&
-    (valor.command === null || esCadena(valor.command, MAX_TEXTO_CHAT)) &&
+    (valor.command === null || esCadena(valor.command, 256 * 1024)) &&
     esNumeroFinito(valor.createdAt) &&
     typeof valor.alive === 'boolean' &&
     (valor.exitCode === null || Number.isInteger(valor.exitCode))
-  )
-}
-
-function esChatInfo(valor: unknown): boolean {
-  if (!esRegistro(valor)) return false
-  const worktreeValido =
-    valor.worktree === null ||
-    (esRegistro(valor.worktree) &&
-      esRutaAbsoluta(valor.worktree.repositoryRoot) &&
-      esRutaAbsoluta(valor.worktree.path) &&
-      esCadenaVisible(valor.worktree.branch, 4096) &&
-      typeof valor.worktree.baseCommit === 'string' &&
-      /^[0-9a-f]{40,64}$/.test(valor.worktree.baseCommit) &&
-      typeof valor.worktree.includedTrackedChanges === 'boolean')
-  return (
-    esIdInterno(valor.id) &&
-    esRuntimeId(valor.runtimeId) &&
-    esPerfil(valor.profile) &&
-    esRutaAbsoluta(valor.sourceCwd) &&
-    esRutaAbsoluta(valor.cwd) &&
-    worktreeValido &&
-    esCadena(valor.titulo, 4096) &&
-    esNombre(valor.name, 4096) &&
-    esCadena(valor.ultimoMensaje, MAX_TEXTO_CHAT) &&
-    (valor.estado === 'working' || valor.estado === 'needs-approval' || valor.estado === 'waiting') &&
-    esNumeroFinito(valor.createdAt) &&
-    esNumeroFinito(valor.ultimaActividad) &&
-    (valor.sessionId === null || esIdProveedor(valor.sessionId))
   )
 }
 
@@ -455,109 +413,10 @@ function tieneClaves(valor: Record<string, unknown>, ...claves: string[]): boole
   return presentes.length === claves.length && claves.every((clave) => Object.hasOwn(valor, clave))
 }
 
-function esTextoEvento(valor: unknown): valor is string {
-  return esCadena(valor, MAX_TEXTO_CHAT)
-}
-
-function esContextoAprobacion(valor: unknown): boolean {
-  return approvalContextSchema.safeParse(valor).success
-}
-
-function esEventoChat(valor: unknown): boolean {
-  if (!esRegistro(valor) || typeof valor.t !== 'string') return false
-  switch (valor.t) {
-    case 'sesion-agente':
-      return tieneClaves(valor, 't', 'sessionId') && esIdProveedor(valor.sessionId)
-    case 'turno-usuario':
-    case 'texto-final':
-    case 'pensamiento':
-      return tieneClaves(valor, 't', 'texto') && esTextoEvento(valor.texto)
-    case 'texto-parcial':
-      return tieneClaves(valor, 't', 'delta') && esTextoEvento(valor.delta)
-    case 'uso-herramienta':
-      return (
-        tieneClaves(valor, 't', 'id', 'nombre', 'resumen', 'detalle') &&
-        esIdProveedor(valor.id) &&
-        esTextoEvento(valor.nombre) &&
-        esTextoEvento(valor.resumen) &&
-        esTextoEvento(valor.detalle)
-      )
-    case 'resultado-herramienta':
-      return (
-        tieneClaves(valor, 't', 'id', 'estado', 'razon', 'resumen', 'detalle') &&
-        esIdProveedor(valor.id) &&
-        typeof valor.estado === 'string' &&
-        ['ok', 'fallo', 'denegado', 'timeout', 'respondido'].includes(valor.estado) &&
-        (valor.razon === null || esTextoEvento(valor.razon)) &&
-        esTextoEvento(valor.resumen) &&
-        esTextoEvento(valor.detalle)
-      )
-    case 'pide-aprobacion':
-      return (
-        tieneClaves(valor, 't', 'id', 'herramientaId', 'titulo', 'descripcion', 'detalle', 'contexto', 'alcance') &&
-        esIdProveedor(valor.id) &&
-        esIdProveedor(valor.herramientaId) &&
-        esTextoEvento(valor.titulo) &&
-        esTextoEvento(valor.descripcion) &&
-        esTextoEvento(valor.detalle) &&
-        esContextoAprobacion(valor.contexto) &&
-        typeof valor.alcance === 'string' &&
-        ['once', 'turn', 'session'].includes(valor.alcance)
-      )
-    case 'pide-respuesta':
-      return (
-        tieneClaves(valor, 't', 'id', 'pregunta', 'opciones', 'secreta') &&
-        esIdProveedor(valor.id) &&
-        esTextoEvento(valor.pregunta) &&
-        Array.isArray(valor.opciones) &&
-        valor.opciones.length <= 100 &&
-        valor.opciones.every(esTextoEvento) &&
-        typeof valor.secreta === 'boolean'
-      )
-    case 'solicitud-resuelta':
-      return (
-        tieneClaves(valor, 't', 'id', 'resultado') &&
-        esIdProveedor(valor.id) &&
-        typeof valor.resultado === 'string' &&
-        ['aprobada', 'denegada', 'respondida', 'cancelada'].includes(valor.resultado)
-      )
-    case 'uso-tokens':
-      return (
-        tieneClaves(valor, 't', 'totales', 'ventana') &&
-        Number.isSafeInteger(valor.totales) &&
-        Number(valor.totales) >= 0 &&
-        Number.isSafeInteger(valor.ventana) &&
-        Number(valor.ventana) >= 0
-      )
-    case 'turno-completo':
-      return (
-        tieneClaves(valor, 't', 'costoUsd') &&
-        (valor.costoUsd === null || (esNumeroFinito(valor.costoUsd) && valor.costoUsd >= 0))
-      )
-    case 'error':
-      return tieneClaves(valor, 't', 'mensaje') && esTextoEvento(valor.mensaje)
-    default:
-      return false
-  }
-}
-
-function esEventoStreaming(valor: unknown): boolean {
-  return esRegistro(valor) && (valor.t === 'texto-parcial' || valor.t === 'pensamiento')
-}
-
 function cabeEnJson(valor: unknown, maximo: number): boolean {
   try {
     const json = JSON.stringify(valor)
     return typeof json === 'string' && json.length <= maximo
-  } catch {
-    return false
-  }
-}
-
-function cabeEnJsonUtf8(valor: unknown, maximo: number): boolean {
-  try {
-    const json = JSON.stringify(valor)
-    return typeof json === 'string' && cabeEnUtf8(json, maximo)
   } catch {
     return false
   }
@@ -603,6 +462,11 @@ export function validarIpcHaciaRenderer(canal: string, args: readonly unknown[])
             esListaValida(args[0].rutinas, MAX_RUTINAS_EN_TOTAL, rutinaVistaSchema) &&
             esListaValida(args[0].bandeja, MAX_BANDEJA, entradaSchema)))
       )
+    case 'estacion:intentos':
+      // `null`: sin conexión no se sabe.
+      return (
+        args.length === 1 && (args[0] === null || esListaValida(args[0], MAX_ENCARGOS_GUARDADOS, encargoVistaSchema))
+      )
     case 'estacion:attached':
       return (
         args.length === 3 &&
@@ -631,45 +495,16 @@ export function validarIpcHaciaRenderer(canal: string, args: readonly unknown[])
         args.length === 1 &&
         esRegistro(args[0]) &&
         tieneClaves(args[0], 'message', 'code', 'retryable') &&
-        esCadena(args[0].message, MAX_RESPUESTA_CHAT) &&
+        esCadena(args[0].message, MAX_TEXTO_CORTO) &&
         (args[0].code === null || (typeof args[0].code === 'string' && CODIGOS_PROTOCOLO.has(args[0].code))) &&
         typeof args[0].retryable === 'boolean'
       )
-    case 'estacion:chats':
-      return (
-        args.length === 1 &&
-        Array.isArray(args[0]) &&
-        args[0].length <= MAX_CHAT_LIST_TOTAL_ITEMS &&
-        args[0].every(esChatInfo)
-      )
-    case 'estacion:chat-event':
-      return (
-        args.length === 3 &&
-        esIdInterno(args[0]) &&
-        esEventoChat(args[1]) &&
-        (args[2] === null
-          ? esEventoStreaming(args[1])
-          : Number.isSafeInteger(args[2]) && Number(args[2]) > 0 && !esEventoStreaming(args[1])) &&
-        cabeEnJsonUtf8(args[1], MAX_TEXTO_CHAT)
-      )
-    case 'estacion:chat-transcript':
-      return (
-        args.length === 5 &&
-        esIdInterno(args[0]) &&
-        Array.isArray(args[1]) &&
-        args[1].length <= MAX_EVENTOS_TRANSCRIPT_RENDERER &&
-        args[1].every((evento) => esEventoChat(evento) && !esEventoStreaming(evento)) &&
-        cabeEnJsonUtf8(args, MAX_TRANSCRIPT_CHAT) &&
-        Number.isSafeInteger(args[2]) &&
-        Number(args[2]) >= 0 &&
-        Number.isSafeInteger(args[3]) &&
-        Number(args[3]) >= Number(args[2]) &&
-        typeof args[4] === 'boolean'
-      )
-    case 'estacion:chat-transcript-error':
-      return args.length === 2 && esIdInterno(args[0]) && esCadena(args[1], MAX_RESPUESTA_CHAT)
     case 'estacion:menu':
       return args.length === 1 && esCadenaVisible(args[0], 512)
+    case 'estacion:conversaciones':
+      return args.length === 1 && esTandaConversaciones(args[0])
+    case 'estacion:encargos':
+      return args.length === 1 && esEstadoEncargos(args[0])
     case 'estacion:dictado':
       return args.length === 1 && esEventoDictado(args[0])
     case 'estacion:config':
@@ -681,11 +516,11 @@ export function validarIpcHaciaRenderer(canal: string, args: readonly unknown[])
         typeof args[0].copiarAlSeleccionar === 'boolean' &&
         esTema(args[0].tema) &&
         typeof args[0].color === 'boolean' &&
-        typeof args[0].chatPropio === 'boolean' &&
         esListaDeAgentes(args[0].agentes) &&
         esListaDeProyectos(args[0].proyectos) &&
         esArranqueGlobal(args[0].arranque) &&
         esDictadoConfig(args[0].dictado) &&
+        (args[0].encargos === null || esCarpetaDeEncargos(args[0].encargos)) &&
         esListaDeAvisos(args[0].avisos)
       )
     default:

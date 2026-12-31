@@ -41,6 +41,8 @@ export function useActualizacion(avisar: (texto: string) => void) {
         (hay) => {
           if (esta !== consulta) return
           setPendiente(hay)
+          // Pudo terminarla el supervisor tras un intento fallido: ya no hay nada que reintentar.
+          if (!hay) setAbierto(false)
           if (!hay || avisado.current) return
           avisado.current = true
           avisar(ACTUALIZACION_PENDIENTE)

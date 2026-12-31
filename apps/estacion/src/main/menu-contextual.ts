@@ -18,14 +18,6 @@ export function plantillaContextual(haySeleccion: boolean): ItemContextual[] {
   ]
 }
 
-/** El menú del botón derecho sobre una fila de chat en la sidebar. */
-export function plantillaContextualChat(): ItemContextual[] {
-  return [
-    { accion: 'renombrar', label: 'Renombrar', enabled: true },
-    { accion: 'borrar', label: 'Borrar', enabled: true },
-  ]
-}
-
 /** El menú del botón derecho sobre una fila de terminal en la sidebar. */
 export function plantillaContextualTerminal(): ItemContextual[] {
   return [

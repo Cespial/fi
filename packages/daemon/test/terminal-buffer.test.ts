@@ -238,6 +238,51 @@ test('la detección de OSC 7501 se contesta como mucho una vez por segundo', asy
   vi.useRealTimers()
 })
 
+describe('modos que SerializeAddon no guarda', () => {
+  /** Lo que contesta cada consulta: cursor visible, ratón SGR y por píxeles, márgenes y posición. */
+  const CONSULTAS = '\x1b[?25$p\x1b[?1006$p\x1b[?1016$p\x1bP$qr\x1b\\\x1b[6n'
+
+  async function preguntar(buffer: TerminalBuffer): Promise<string> {
+    let respuestas = ''
+    const soltar = buffer.onResponse((data) => {
+      respuestas += data
+    })
+    await new Promise<void>((resolve) => buffer.write(CONSULTAS, resolve))
+    soltar()
+    return respuestas
+  }
+
+  it.each([
+    ['cursor oculto', '\x1b[?25l', '\x1b[?25;2$y'],
+    ['cursor visible', '\x1b[?25l\x1b[?25h', '\x1b[?25;1$y'],
+    ['ratón en SGR', '\x1b[?1002h\x1b[?1006h', '\x1b[?1006;1$y'],
+    ['ratón por píxeles', '\x1b[?1003h\x1b[?1016h', '\x1b[?1016;1$y'],
+    ['región de scroll, con el cursor en su sitio', 'uno\r\ndos\x1b[3;8r\x1b[5;7H', '3;8r\x1b\\\x1b[5;7R'],
+    ['región de scroll en la pantalla alternativa', '\x1b[?1049h\x1b[2;9r\x1b[4;2H', '2;9r\x1b\\\x1b[4;2R'],
+  ])('%s: el visor que se engancha contesta lo mismo', async (_nombre, secuencia, esperado) => {
+    const buffer = new TerminalBuffer(20, 10)
+    buffer.write(secuencia)
+    const visor = new TerminalBuffer(20, 10)
+    // Un visor que vuelve a sincronizar conserva de antes si el cursor estaba oculto: xterm no lo olvida al reiniciarse.
+    visor.write(secuencia.includes('?25h') ? '\x1b[?25l' : '')
+    visor.write(await buffer.serialize())
+    const respuesta = await preguntar(visor)
+    expect(respuesta).toContain(esperado)
+    expect(respuesta).toBe(await preguntar(buffer))
+    buffer.dispose()
+    visor.dispose()
+  })
+
+  it.each([1, 2, 3, 4, 5, 6])('conserva la forma del cursor que pidió el programa (%i)', async (forma) => {
+    const buffer = new TerminalBuffer(20, 10)
+    buffer.write(`\x1b[${forma} q`)
+    expect(await buffer.serialize()).toContain(`\x1b[${forma} q`)
+    buffer.write('\x1b[0 q')
+    expect(await buffer.serialize()).not.toContain(' q')
+    buffer.dispose()
+  })
+})
+
 describe('scrollback', () => {
   it('conserva LINEAS_DE_SCROLLBACK líneas en el snapshot', async () => {
     const buffer = new TerminalBuffer(80, 24)
@@ -341,4 +386,41 @@ describe('señales de atención', () => {
     expect(senal).toHaveBeenCalledOnce()
     buffer.dispose()
   })
+})
+
+test('pantalla(): lo que se ve, con los renglones partidos enteros y el cursor donde está', async () => {
+  const buffer = new TerminalBuffer(10, 4)
+  const escribir = (datos: string) => new Promise<void>((resolve) => buffer.write(datos, resolve))
+  await escribir('fuera\r\nabcdefghijKLM\r\n\x1b[?2004h❯ 1234567890')
+  expect(buffer.pantalla()).toEqual({
+    lineas: ['abcdefghijKLM', '❯ 1234567890'],
+    cursor: { fila: 1, columna: 12 },
+    muestra: false,
+    pegaEntreCorchetes: true,
+  })
+  // Un texto de muestra: detrás del cursor y sin el color de siempre.
+  for (const [estilo, muestra] of [
+    ['2', true],
+    ['38;2;95;95;95', true],
+    ['0', false],
+  ] as const) {
+    await escribir(`\r\n❯ \x1b7\x1b[${estilo}mPide\x1b[0m\x1b8`)
+    expect(buffer.pantalla().muestra).toBe(muestra)
+  }
+  await escribir('\x1b[?25l\x1b[?2004l')
+  expect(buffer.pantalla()).toMatchObject({ cursor: null, pegaEntreCorchetes: false })
+  buffer.dispose()
+})
+
+test('cuenta las columnas de un emoji como el visor', async () => {
+  const buffer = new TerminalBuffer(80, 24)
+  const anchos: number[] = []
+  buffer.onResponse((data) => {
+    // eslint-disable-next-line no-control-regex -- es la respuesta a DSR 6.
+    anchos.push(Number(/\u001b\[\d+;(\d+)R/.exec(data)?.[1]) - 1)
+  })
+  for (const texto of ['🔴', '🚀', '👨‍👩‍👧', '✅', '❤️', '🇨🇴', 'e\u0301', '你', 'a']) buffer.write(`\r${texto}\u001b[6n`)
+  await buffer.serialize()
+  expect(anchos).toEqual([2, 2, 2, 2, 2, 2, 1, 2, 1])
+  buffer.dispose()
 })

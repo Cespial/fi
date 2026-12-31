@@ -96,6 +96,8 @@ _estacion_anotar() {
 autoload -Uz add-zsh-hook
 add-zsh-hook precmd _estacion_precmd
 add-zsh-hook preexec _estacion_preexec
+# zsh pinta en inverso lo pegado, y lo que se dicta entra como un pegado.
+[[ " \${zle_highlight[*]-}" == *" paste:"* ]] || zle_highlight+=(paste:none)
 `
 
 /**

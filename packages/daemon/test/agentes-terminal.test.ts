@@ -425,6 +425,20 @@ mv "$HOME/tmp-args" "$HOME/args.$n"
     expect(sesion.info().command).toBe('fi-bucle web/verde')
   })
 
+  it('con el tema claro de fi, Claude recibe los ajustes claros; si no, los oscuros', async () => {
+    await arrancar()
+    const ajustes = async () => {
+      const { sesion, salida } = abrir({ command: 'print -r -- "[${FI_CLAUDE_SETTINGS:t}]"' })
+      void sesion
+      await vi.waitFor(() => expect(salida()).toMatch(/\[claude-settings[a-z-]*\.json\]/), { timeout: 15_000 })
+      return /\[(claude-settings[a-z-]*\.json)\]/.exec(salida())![1]
+    }
+    expect(await ajustes()).toBe('claude-settings.json')
+    mkdirSync(join(home, '.fi'), { recursive: true })
+    writeFileSync(join(home, '.fi/config.json'), '{ "tema": "claro" }')
+    expect(await ajustes()).toBe('claude-settings-claro.json')
+  })
+
   describe('encabezado', () => {
     const LINEA = 'φ v0.0.1 · ⌘K comandos'
     const marcas = (texto: string) =>

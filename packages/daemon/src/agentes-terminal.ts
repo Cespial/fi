@@ -1,4 +1,10 @@
-import { AGENTES_POR_DEFECTO, argumentosDeApertura, type AgenteConfig } from '@estacion/protocol/proyectos'
+import {
+  AGENTES_POR_DEFECTO,
+  argumentosDeApertura,
+  expandirCarpeta,
+  type AgenteConfig,
+  type ProyectoConfig,
+} from '@estacion/protocol/proyectos'
 import { leerConfigEjecutable } from './config-ejecutable.js'
 
 /**
@@ -12,9 +18,11 @@ const BANDERAS_CODEX = '-c tui.notifications=true -c tui.notification_method=osc
 
 interface DeLaConfig {
   agentes: AgenteConfig[]
+  proyectos: ProyectoConfig[]
   encabezado: boolean
+  claro: boolean
 }
-const POR_DEFECTO: DeLaConfig = { agentes: AGENTES_POR_DEFECTO, encabezado: true }
+const POR_DEFECTO: DeLaConfig = { agentes: AGENTES_POR_DEFECTO, proyectos: [], encabezado: true, claro: false }
 /** Por HOME: lo último que se leyó bien. */
 const ultimas = new Map<string, DeLaConfig>()
 
@@ -26,6 +34,19 @@ function leerConfig(home: string): DeLaConfig {
     if (!(error instanceof SyntaxError)) ultimas.delete(home)
   }
   return ultimas.get(home) ?? POR_DEFECTO
+}
+
+/** Si esa terminal es la de un proceso `soloLectura`: fi no le escribe nada. */
+export function esDeSoloLectura(home: string, cwd: string, command: string | null): boolean {
+  if (command === null) return false
+  const { agentes, proyectos } = leerConfig(home)
+  return proyectos
+    .filter(({ carpeta }) => expandirCarpeta(carpeta, home) === cwd)
+    .flatMap(({ procesos }) => procesos)
+    .some(({ soloLectura, comando, agente }) => {
+      const suyo = comando ?? agentes.find(({ id }) => id === agente)?.comando
+      return soloLectura && (command === suyo || (comando === null && command.startsWith(`${suyo} `)))
+    })
 }
 
 /**
@@ -44,7 +65,7 @@ function comoEncargo(texto: string): string {
  * `arranque`: el encargo para el primer agente que corra en ella.
  */
 export function entornoDeTerminal(home: string, conEncabezado: boolean, arranque?: string): Record<string, string> {
-  const { agentes, encabezado } = leerConfig(home)
+  const { agentes, encabezado, claro } = leerConfig(home)
   const propios = ['claude', 'codex']
     .filter((cli) => !agentes.some(({ id, integracion }) => id === cli && integracion === 'ninguna'))
     .map((cli) => [cli, cli])
@@ -62,6 +83,7 @@ export function entornoDeTerminal(home: string, conEncabezado: boolean, arranque
   const lineas = [...configurados, ...propios].sort((a, b) => b.length - a.length).map((campos) => campos.join('\t'))
   return {
     FI_AGENTES: [...new Set(lineas)].join('\n'),
+    ...(claro && { FI_TEMA: 'claro' }),
     ...(conEncabezado && encabezado && { FI_ENCABEZADO: '1' }),
     ...(arranque !== undefined && { FI_ARRANQUE: comoEncargo(arranque) }),
   }

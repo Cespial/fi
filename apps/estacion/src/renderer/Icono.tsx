@@ -1,64 +1,14 @@
-import {
-  Bot,
-  ChevronDown,
-  FileText,
-  Folder,
-  GitBranch,
-  Globe,
-  MessageSquare,
-  PanelLeft,
-  Pencil,
-  Plus,
-  Search,
-  SquareTerminal,
-  X,
-  type LucideIcon,
-} from 'lucide-react'
+import { PanelLeft, type LucideIcon } from 'lucide-react'
 
-export type NombreIcono =
-  | 'terminal'
-  | 'chat'
-  | 'agente'
-  | 'buscar'
-  | 'cerrar'
-  | 'mas'
-  | 'chevron-abajo'
-  | 'panel-lateral'
-  | 'rama'
-  | 'carpeta'
-  | 'archivo'
-  | 'globo'
-  | 'lapiz'
+export type NombreIcono = 'panel-lateral'
 
-const ICONOS: Record<NombreIcono, LucideIcon> = {
-  terminal: SquareTerminal,
-  chat: MessageSquare,
-  agente: Bot,
-  buscar: Search,
-  cerrar: X,
-  mas: Plus,
-  'chevron-abajo': ChevronDown,
-  'panel-lateral': PanelLeft,
-  rama: GitBranch,
-  carpeta: Folder,
-  archivo: FileText,
-  globo: Globe,
-  lapiz: Pencil,
-}
+const ICONOS: Record<NombreIcono, LucideIcon> = { 'panel-lateral': PanelLeft }
 
 /**
  * Único punto de entrada a `lucide-react`. Siempre decorativo: el nombre
- * accesible lo pone el control que lo contiene. 12 px solo junto a texto de 11–12.
+ * accesible lo pone el control que lo contiene.
  */
-export function Icono({ nombre, tam = 16, className }: { nombre: NombreIcono; tam?: 16 | 12; className?: string }) {
+export function Icono({ nombre }: { nombre: NombreIcono }) {
   const Trazo = ICONOS[nombre]
-  return (
-    <Trazo
-      size={tam}
-      strokeWidth={1.5}
-      aria-hidden="true"
-      focusable="false"
-      className={className === undefined ? 'fi-icono' : `fi-icono ${className}`}
-    />
-  )
+  return <Trazo size={16} strokeWidth={1.5} aria-hidden="true" focusable="false" className="fi-icono" />
 }

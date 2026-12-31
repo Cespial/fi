@@ -1,6 +1,6 @@
+import { conMarcas, sinInvisibles } from '@estacion/protocol/invisibles'
 import { MAX_TEXTO_TERMINAL } from './ipc-seguro.js'
 
-const MARCAS_BIDI = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g
 const MAX_CARACTERES_VISTA = 320
 const MAX_LINEAS_VISTA = 6
 
@@ -28,6 +28,10 @@ export function neutralizarControles(texto: string): string {
   }).join('')
 }
 
+/** Lo que se le manda a un agente es justo lo que se ve en el campo: lo invisible se queda fuera. */
+export const textoParaAgente = (texto: string): string =>
+  sinInvisibles(neutralizarControles(texto)).replace(/\r\n?/g, '\n')
+
 export function motivoPegadoRechazado(texto: string): string | null {
   // El símbolo visible ocupa más bytes que el control: manda lo que se pega.
   if (new TextEncoder().encode(neutralizarControles(texto)).byteLength <= MAX_TEXTO_TERMINAL) return null
@@ -43,23 +47,29 @@ function hacerVisiblesLosControles(texto: string): string {
   }).join('')
 }
 
-/** Un salto de línea convierte un pegado en una posible ejecución de comandos. */
-export function avisoParaPegado(texto: string): AvisoPegado | null {
-  if (!/[\r\n]/.test(texto)) return null
+/** Un salto de línea convierte un pegado en una posible ejecución de comandos; y lo que no se ve se pega sin saberlo. */
+export function avisoParaPegado(texto: string, entreCorchetes = false): AvisoPegado | null {
+  const normalizado = hacerVisiblesLosControles(texto.replace(/\r\n?/g, '\n'))
+  const marcado = conMarcas(normalizado)
+  const hayInvisibles = marcado !== normalizado
+  const lineas = marcado.split('\n')
+  const varias = lineas.length > 1
+  // Entre corchetes el programa sabe que es un pegado: lo deja en su campo, no lo ejecuta línea a línea.
+  if (!hayInvisibles && (!varias || entreCorchetes)) return null
 
-  const normalizado = texto.replace(/\r\n?/g, '\n')
-  const lineas = normalizado.split('\n')
-  const visibles = hacerVisiblesLosControles(lineas.slice(0, MAX_LINEAS_VISTA).join('\n'))
-    // Las marcas bidireccionales pueden hacer que el comando visible no sea el
-    // que realmente se pega. Se muestran, no se eliminan del texto original.
-    .replace(MARCAS_BIDI, (marca) => `\\u${marca.charCodeAt(0).toString(16).padStart(4, '0')}`)
+  const visibles = lineas.slice(0, MAX_LINEAS_VISTA).join('\n')
   const recortada = visibles.length > MAX_CARACTERES_VISTA ? `${visibles.slice(0, MAX_CARACTERES_VISTA)}…` : visibles
   const hayMas = lineas.length > MAX_LINEAS_VISTA || visibles.length > MAX_CARACTERES_VISTA
   const vista = hayMas && !recortada.endsWith('…') ? `${recortada}\n…` : recortada
+  const que = varias ? `${lineas.length} líneas` : 'texto con caracteres invisibles'
+  const avisos = [
+    ...(varias ? ['El pegado puede ejecutar comandos.'] : []),
+    ...(hayInvisibles ? ['Lleva caracteres que no se ven: aquí salen como ⟨U+…⟩.'] : []),
+  ]
 
   return {
     lineas: lineas.length,
-    mensaje: `¿Pegar ${lineas.length} líneas en la terminal?\n\n${vista}\n\nEl pegado puede ejecutar comandos.`,
+    mensaje: `¿Pegar ${que} en la terminal?\n\n${vista}\n\n${avisos.join('\n')}`,
   }
 }
 
@@ -71,12 +81,13 @@ export function pegarConConfirmacion(
   original: string,
   pegar: (texto: string) => void,
   confirmar: (mensaje: string) => boolean,
+  entreCorchetes = false,
 ): boolean {
   // Se neutraliza antes de avisar: lo confirmado es lo mismo que se pega.
   const texto = neutralizarControles(original)
   if (texto === '') return false
   if (motivoPegadoRechazado(texto) !== null) return false
-  const aviso = avisoParaPegado(texto)
+  const aviso = avisoParaPegado(texto, entreCorchetes)
   if (aviso !== null && !confirmar(aviso.mensaje)) return false
   pegar(texto)
   return true

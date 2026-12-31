@@ -5,7 +5,7 @@ import { MAX_LARGO_FRASE, type ResultadoRutina } from '@estacion/protocol/rutina
 import { LectorClaude, pareceCuota } from '../bucle/agente.js'
 import { ejecutar } from '../bucle/proceso.js'
 import { Registro } from '../bucle/registro.js'
-import { Cola, enUnaLinea } from '../bucle/texto.js'
+import { Cola, fraseSegura } from '../bucle/texto.js'
 import { encargoDeRutina, type Definicion } from './definicion.js'
 
 export const MAX_REGISTROS = 50
@@ -30,10 +30,7 @@ export interface OpcionesEjecucion {
   minutoMs?: number
 }
 
-/** Texto de un modelo en una línea: sin controles ni caracteres de formato, que cambian lo que se lee. */
-function fraseSegura(texto: string): string {
-  return enUnaLinea(texto.replace(/[\p{Cf}\p{Zl}\p{Zp}]/gu, ' '), MAX_LARGO_FRASE)
-}
+const frasear = (texto: string): string => fraseSegura(texto, MAX_LARGO_FRASE)
 
 /** Lo que dice la última línea, aunque venga en negrita, entre comillas invertidas o en un bloque; `null` si no es un veredicto. */
 export function leerVeredicto(texto: string): Pick<Ejecucion, 'resultado' | 'frase'> | null {
@@ -44,7 +41,7 @@ export function leerVeredicto(texto: string): Pick<Ejecucion, 'resultado' | 'fra
   if (marca === undefined || resto === undefined) return null
   // Lo que envolvía la línea entera no es de la frase.
   const frase = marca !== '' && resto.endsWith(marca) ? resto.slice(0, -marca.length) : resto
-  return { resultado: 'atencion', frase: fraseSegura(frase) || 'Hay algo que revisar.' }
+  return { resultado: 'atencion', frase: frasear(frase) || 'Hay algo que revisar.' }
 }
 
 /** Corre una rutina hasta el final. No rechaza: lo que falle es un `error` con su razón. */
@@ -52,7 +49,7 @@ export async function correrRutina(definicion: Definicion, opciones: OpcionesEje
   try {
     return await correr(definicion, opciones)
   } catch (error) {
-    return { resultado: 'error', frase: fraseSegura((error as Error).message), registro: null }
+    return { resultado: 'error', frase: frasear((error as Error).message), registro: null }
   }
 }
 
@@ -89,7 +86,7 @@ async function correr(definicion: Definicion, opciones: OpcionesEjecucion): Prom
   const negado = denegados.join(', ')
   const legible = visible.ultimas(Infinity, 64 * 1024)
   const juzgar = (): Pick<Ejecucion, 'resultado' | 'frase'> => {
-    const error = (frase: string) => ({ resultado: 'error' as const, frase: fraseSegura(frase) })
+    const error = (frase: string) => ({ resultado: 'error' as const, frase: frasear(frase) })
     if (fin === 'detenido') return { resultado: 'detenida', frase: '' }
     if (fin === 'tiempo') return error(`agotó el tiempo (${rutina.minutos} min)`)
     if (codigo !== 0 || lector.esError) {

@@ -20,11 +20,11 @@ vi.mock('../src/renderer/TerminalView.js', () => ({
 }))
 
 import { App } from '../src/renderer/App.js'
+import { anotarTecleado } from '../src/renderer/prompt-vacio.js'
 import { publicarAtencion } from '../src/renderer/atencion-store.js'
 import { publicarBloques } from '../src/renderer/bloques-store.js'
 import { CONFIG_POR_DEFECTO, type Config, type ProyectoConfig } from '../src/shared/config-tipos.js'
 import { atencion } from './helpers/atencion.js'
-import { conBorradorDeChat } from './helpers/chat-propio.js'
 import { createStation, session, SESSION_A, SESSION_B, SESSION_C } from './helpers/estacion-falsa.js'
 
 let station: ReturnType<typeof createStation>
@@ -117,6 +117,21 @@ describe('el teclado vuelve a la terminal', () => {
     expect(teclado(SESSION_A)).toHaveFocus()
   })
 
+  it('⌘W cierra sin preguntar solo la recién abierta en la que no hay nada', async () => {
+    abrir()
+    emitir('menu', 'nueva-terminal')
+    emitir('sessions', [session(SESSION_A), session(SESSION_B), session(SESSION_C)])
+    // Una tecla mantenida no va cerrando una tras otra.
+    fireEvent.keyDown(window, { key: 'w', code: 'KeyW', metaKey: true, repeat: true })
+    emitir('menu', 'matar')
+    expect(station.api.kill).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }))
+    fireEvent.keyDown(window, { key: 'w', code: 'KeyW', metaKey: true })
+    await act(async () => station.emit('menu', 'matar'))
+    expect(station.api.kill).toHaveBeenCalledExactlyOnceWith(SESSION_C)
+    expect(screen.queryByRole('dialog', { name: 'Terminar proceso' })).toBeNull()
+  })
+
   it('ningún otro clic de la barra lateral ni de la cabecera se lo quita', () => {
     abrir()
     expect(fireEvent.mouseDown(document.querySelector('.sidebar .sesion')!)).toBe(false)
@@ -144,7 +159,7 @@ describe('atención', () => {
     emitir('sessions', [session(SESSION_A), session(SESSION_B), session(SESSION_C)])
   }
 
-  it('en reposo no añade nada; ⌘U recorre las que te necesitan', () => {
+  it('en reposo no añade nada; con un daemon sin mesa, ⌘U recorre las que te necesitan', () => {
     abrir()
     const enReposo = barra().textContent
     emitir('atencion', [atencion({ id: SESSION_B, state: 'idle', source: 'mark' })])
@@ -157,10 +172,10 @@ describe('atención', () => {
     ])
     expect(barra()).toHaveTextContent('trabaja')
     expect(barra()).toHaveTextContent('2 te necesitan')
-    emitir('menu', 'siguiente-atencion')
+    emitir('menu', 'mesa')
     expect(aLaVista()).toEqual([`${SESSION_C}*`])
     expect(barra()).toHaveTextContent('zsh-2 te necesita')
-    fireEvent.click(within(barra()).getByTitle('Ir a la siguiente (⌘U)'))
+    fireEvent.click(within(barra()).getByTitle('Verlo en la mesa (⌘U)'))
     expect(aLaVista()).toEqual([`${SESSION_B}*`])
   })
 
@@ -222,16 +237,11 @@ describe('atención', () => {
     }
   })
 
-  it('declara a main lo que está a la vista, y nada con un chat delante', () => {
+  it('declara a main lo que está a la vista', () => {
     abrir()
     expect(station.api.visibles).toHaveBeenLastCalledWith([SESSION_A])
     emitir('menu', 'sesion-2')
     expect(station.api.visibles).toHaveBeenLastCalledWith([SESSION_B])
-    conBorradorDeChat(station)
-    expect(station.api.visibles).toHaveBeenLastCalledWith([])
-    // El borrador se quita y la terminal sigue donde estaba.
-    emitir('menu', `ir-terminal:${SESSION_B}`)
-    expect(aLaVista()).toEqual([`${SESSION_B}*`])
   })
 
   it('el clic en un aviso de una terminal que ya no existe no hace nada', () => {
@@ -406,7 +416,7 @@ describe('paneles', () => {
       volver()
       expect(aLaVista()).toEqual([`${SESSION_C}*`])
       emitir('atencion', [atencion({ id: SESSION_B })])
-      emitir('menu', 'siguiente-atencion')
+      emitir('menu', 'mesa')
       volver()
       expect(aLaVista()).toEqual([`${SESSION_C}*`])
       // La anterior ya no existe: cuenta la que hubo antes.
@@ -427,13 +437,11 @@ describe('paneles', () => {
       expect(aLaVista()).toEqual([`${SESSION_A}*`, SESSION_B])
     })
 
-    it('desde un chat vuelve a la terminal que había detrás; sobre un diálogo no hace nada', () => {
+    it('sobre un diálogo no hace nada', () => {
       abrir()
       emitir('sessions', [session(SESSION_A), nueva(SESSION_B)])
-      conBorradorDeChat(station)
-      expect(aLaVista()).toEqual([])
-      volver()
       expect(aLaVista()).toEqual([`${SESSION_B}*`])
+      anotarTecleado(SESSION_B, 'x')
       emitir('menu', 'matar')
       volver()
       expect(aLaVista()).toEqual([`${SESSION_B}*`])

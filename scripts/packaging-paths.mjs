@@ -42,17 +42,6 @@ export function packagedPaths(appPath) {
     dictado: join(resources, 'dictado', 'fi-dictado'),
     daemon,
     daemonEntry: join(daemon, 'termd.mjs'),
-    claudeHelperEntry: join(daemon, 'claude-helper.mjs'),
     bucleEntry: join(daemon, 'fi-bucle.mjs'),
-    codexExecutable: join(
-      daemon,
-      'node_modules',
-      '@openai',
-      'codex-darwin-arm64',
-      'vendor',
-      'aarch64-apple-darwin',
-      'bin',
-      'codex',
-    ),
   }
 }

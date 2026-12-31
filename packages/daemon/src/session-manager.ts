@@ -6,10 +6,13 @@ import {
   MAX_PTY_ROWS,
   MAX_PTY_SCROLLBACK_LINES,
   MAX_RETAINED_EXITED_SESSIONS,
+  type Rechazo,
+  type Respuesta,
   type SessionAttention,
   type SessionInfo,
 } from '@estacion/protocol'
 import { entornoDeTerminal } from './agentes-terminal.js'
+import { VISTAZO_VACIO, type EstadoMesa } from './mesa.js'
 import { DEFAULT_MAX_PENDING_PTY_INPUT_BYTES, PtyWriteQueueOverloadedError } from './pty-host.js'
 import { lineaInicial, Session, type SessionOptions } from './session.js'
 
@@ -86,14 +89,16 @@ export class SessionManager {
     if (requestedLiveCells > this.maxLiveCells) {
       throw new SessionCellCapacityError(this.maxLiveCells, requestedLiveCells)
     }
+    const { FI_CLAUDE_SETTINGS_CLARO: claro, ...comun } = this.#extraEnv
     // Sin señalización no hay integración que añadir a los agentes.
-    const deLaConfig =
-      this.#extraEnv.FI_CLAUDE_SETTINGS === undefined
+    const deLaConfig: Record<string, string> =
+      comun.FI_CLAUDE_SETTINGS === undefined
         ? {}
         : entornoDeTerminal(homedir(), options.encabezado === true, options.arranque)
+    if (deLaConfig.FI_TEMA === 'claro' && claro !== undefined) comun.FI_CLAUDE_SETTINGS = claro
     const session = new Session({
       ...options,
-      env: { ...this.#extraEnv, ...deLaConfig, ...options.env },
+      env: { ...comun, ...deLaConfig, ...options.env },
       maxPendingInputBytes: this.maxPendingInputBytes,
     })
     this.#sessions.set(session.id, session)
@@ -124,6 +129,21 @@ export class SessionManager {
       throw error
     }
     return true
+  }
+
+  async vistazo(id: string): Promise<EstadoMesa> {
+    return (await this.#sessions.get(id)?.vistazo()) ?? VISTAZO_VACIO
+  }
+
+  async responder(id: string, respuesta: Respuesta): Promise<Rechazo | null> {
+    const session = this.#sessions.get(id)
+    if (!session?.viva) return 'aqui-no'
+    try {
+      return await session.responder(respuesta)
+    } catch (error) {
+      this.kill(id)
+      throw error
+    }
   }
 
   resize(id: string, cols: number, rows: number): boolean {

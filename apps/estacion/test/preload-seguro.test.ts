@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { EstacionApi } from '../src/preload/index.js'
 import { leerErrorEstacion } from '../src/shared/ipc-seguro.js'
+import { encargoVista, intentoVista, planDeIntentos } from './helpers/intentos.js'
 
 type RendererListener = (event: unknown, ...args: unknown[]) => void
 
@@ -38,63 +39,6 @@ vi.mock('electron', () => ({
 await import('../src/preload/index.js')
 
 const ID = 'a1b2c3d4e5f60718'
-const runtime = {
-  runtimeId: 'claude-agent-sdk',
-  displayName: 'Claude',
-  version: '1.0.0',
-  providerIds: ['anthropic'],
-  models: [],
-  capabilities: {
-    streaming: true,
-    structuredTools: true,
-    approvals: true,
-    approvalScopes: ['once'] as const,
-    perToolApprovalGuaranteed: false,
-    resume: true,
-    fork: false,
-    checkpoints: false,
-    usage: true,
-    cost: true,
-    modelSwitch: false,
-    subagents: false,
-    nativeSandbox: false,
-  },
-}
-const chat = {
-  id: ID,
-  runtimeId: runtime.runtimeId,
-  profile: 'native-compat' as const,
-  sourceCwd: '/tmp/project',
-  cwd: '/tmp/project',
-  worktree: null,
-  titulo: 'chat',
-  name: null,
-  ultimoMensaje: '',
-  estado: 'waiting' as const,
-  createdAt: 1,
-  ultimaActividad: 1,
-  sessionId: null,
-}
-const sourceInspection = {
-  type: 'worktree-source-inspection' as const,
-  repositoryRoot: '/tmp/project',
-  baseCommit: 'a'.repeat(40),
-  trackedChanges: true,
-  trackedRevision: 'b'.repeat(64),
-  trackedPatchPreview: 'diff --git a/a b/a\n',
-  trackedPatchTruncated: false,
-  untrackedChanges: false,
-}
-const diffReview = {
-  type: 'worktree-diff' as const,
-  id: ID,
-  branch: 'estacion/chat',
-  baseCommit: 'a'.repeat(40),
-  headCommit: 'c'.repeat(40),
-  patch: 'diff --git a/a b/a\n',
-  truncated: false,
-  generatedAt: 1,
-}
 
 function emit(channel: string, ...args: unknown[]): void {
   for (const listener of electron.listeners.get(channel) ?? []) listener({}, ...args)
@@ -132,15 +76,69 @@ describe('preload sandboxed', () => {
     expect(cb.mock.calls).toEqual([[{ rutinas: [], bandeja: [] }]])
   })
 
+  it('intentos: lo que devuelve main se comprueba antes de usarlo', async () => {
+    const api = electron.api()
+    const huella = 'a'.repeat(64)
+    const { invoke } = electron.ipcRenderer
+    invoke.mockResolvedValueOnce({ ok: true, valor: planDeIntentos() })
+    await expect(api.planDeIntentos('web')).resolves.toEqual(planDeIntentos())
+    invoke.mockResolvedValueOnce({ ok: true, valor: intentoVista() })
+    await expect(api.revisarIntento(ID)).resolves.toEqual(intentoVista())
+    for (const mala of [{ ok: true, valor: { ...planDeIntentos(), huella: 'x' } }, { ok: true }, null]) {
+      invoke.mockResolvedValueOnce(mala)
+      await expect(api.planDeIntentos('web')).rejects.toThrow(/respuesta IPC inválida/)
+    }
+    const error = { message: 'sin ningún commit', code: 'UNKNOWN_RESOURCE', retryable: false }
+    invoke.mockResolvedValueOnce({ ok: false, error })
+    await expect(api.planDeIntentos('web')).rejects.toThrow('sin ningún commit')
+    invoke.mockResolvedValue({ ok: true })
+    await api.empezarIntentos('web', huella, ['claude'], 'Arregla')
+    await api.descartarIntento(ID, null)
+    api.intentosVistos(ID)
+    expect(electron.ipcRenderer.send).toHaveBeenCalledWith('estacion:intentos-vistos', ID)
+
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const cb = vi.fn()
+    api.onIntentos(cb)
+    emit('estacion:intentos', [{ ...encargoVista(), titulo: 'a\nb' }])
+    emit('estacion:intentos', [encargoVista()])
+    emit('estacion:intentos', null)
+    expect(cb.mock.calls).toEqual([[[encargoVista()]], [null]])
+  })
+
+  it('proyectos: solo cruza lo que tiene la forma de una propuesta', async () => {
+    const api = electron.api()
+    const { invoke } = electron.ipcRenderer
+    const proyecto = { id: 'web', nombre: 'Web', carpeta: '~/web', procesos: [], bucles: [] }
+    const propuesta = { proyecto, huella: 'a'.repeat(64), impedimento: null }
+    for (const valor of [propuesta, { nombre: 'x', motivo: 'no cabe' }, null]) {
+      invoke.mockResolvedValueOnce({ ok: true, valor })
+      await expect(api.mirarCarpeta('/web')).resolves.toEqual(valor)
+    }
+    const malas = [
+      { ...propuesta, huella: 'x' },
+      { ...propuesta, impedimento: 'a\nb' },
+      { ...propuesta, proyecto: { ...proyecto, carpeta: '../x' } },
+      { nombre: 'x' },
+      'x',
+    ]
+    for (const valor of malas) {
+      invoke.mockResolvedValueOnce({ ok: true, valor })
+      await expect(api.mirarCarpeta('/web')).rejects.toThrow(/respuesta IPC inválida/)
+    }
+    invoke.mockResolvedValueOnce({ ok: true, valor: 'web' })
+    await expect(api.anadirProyecto('/web', propuesta.huella)).resolves.toBe('web')
+    invoke.mockResolvedValue({ ok: true })
+    await api.quitarProyecto('web', '~/web')
+    await api.abrirConfig()
+    expect(invoke).toHaveBeenLastCalledWith('estacion:config-abrir')
+  })
+
   it('expone una sola API y valida cada comando antes de enviarlo', async () => {
     const api = electron.api()
     expect(api).toBeDefined()
     electron.ipcRenderer.invoke.mockImplementation(async (channel: string) =>
-      channel === 'estacion:kill' || channel === 'estacion:chat-input'
-        ? { ok: true }
-        : channel === 'estacion:legacy-quarantine-summary' || channel === 'estacion:legacy-quarantine-purge'
-          ? { ok: true, value: { orphanRecords: 0, orphanBytes: 0 } }
-          : undefined,
+      channel === 'estacion:kill' ? { ok: true } : undefined,
     )
 
     api.list()
@@ -155,41 +153,19 @@ describe('preload sandboxed', () => {
     await api.kill(ID)
     api.rename(ID, null)
     api.clear(ID)
-    api.chatList()
-    await api.legacyQuarantineSummary()
-    await api.legacyQuarantinePurge()
-    await api.chatInput(ID, 'hola')
-    api.chatSuscribir(ID)
-    api.chatSuscribir(ID, 9)
-    api.chatDesuscribir(ID)
-    await api.chatAprobar(ID, 'approval-1', false, 'no')
-    await api.chatResponder(ID, 'question-1', 'respuesta')
-    api.chatDetener(ID)
-    api.chatRenombrar(ID, 'nuevo')
     api.pedirConfig()
-    api.notificar('ignorado por main', 'también ignorado', false)
     api.abrirUrl('https://example.com')
     api.menuContextual(true)
-    api.menuFila('chat', ID)
+    api.menuFila(ID)
     api.dictadoEmpezar(1, false, 'main')
     api.dictadoTerminar(1)
     api.dictadoCancelar(1)
     expect(electron.ipcRenderer.send).toHaveBeenCalledWith('estacion:dictado-empezar', 1, false, 'main')
     expect(() => api.dictadoEmpezar(1, false, 'con espacio')).toThrow(/argumentos IPC inválidos/)
 
-    expect(electron.ipcRenderer.send).toHaveBeenCalledWith('estacion:chat-suscribir', ID, null)
-    expect(electron.ipcRenderer.send).toHaveBeenCalledWith('estacion:chat-suscribir', ID, 9)
     expect(electron.ipcRenderer.send).toHaveBeenCalledWith('estacion:output-ack', ID, 1, 2)
-    expect(electron.ipcRenderer.invoke).toHaveBeenCalledWith('estacion:chat-aprobar', ID, 'approval-1', false, 'no')
-    expect(electron.ipcRenderer.invoke).toHaveBeenCalledWith('estacion:chat-responder', ID, 'question-1', 'respuesta')
     expect(electron.ipcRenderer.invoke).toHaveBeenCalledWith('estacion:kill', ID)
-    expect(electron.ipcRenderer.invoke).toHaveBeenCalledWith('estacion:chat-input', ID, 'hola')
-    expect(electron.ipcRenderer.invoke).toHaveBeenCalledWith('estacion:legacy-quarantine-summary')
-    expect(electron.ipcRenderer.invoke).toHaveBeenCalledWith('estacion:legacy-quarantine-purge')
     expect(electron.ipcRenderer.send).not.toHaveBeenCalledWith('estacion:kill', expect.anything())
-    expect(electron.ipcRenderer.send).not.toHaveBeenCalledWith('estacion:chat-input', expect.anything())
-    expect(electron.ipcRenderer.send).not.toHaveBeenCalledWith('estacion:chat-aprobar', expect.anything())
-    expect(electron.ipcRenderer.send).not.toHaveBeenCalledWith('estacion:chat-responder', expect.anything())
     await expect(api.kill('../socket')).rejects.toThrow(/argumentos IPC inválidos/)
     expect(() => api.outputAck(ID, 0, 1)).toThrow(/argumentos IPC inválidos/)
     expect(() => api.create({ cwd: 'relative', command: null, cols: 80, rows: 24 })).toThrow(/argumentos IPC/)
@@ -206,7 +182,7 @@ describe('preload sandboxed', () => {
       },
     })
 
-    const failure = await api.chatInput(ID, 'hola').then(
+    const failure = await api.kill(ID).then(
       () => null,
       (error: unknown) => error,
     )
@@ -214,42 +190,6 @@ describe('preload sandboxed', () => {
       message: 'el resultado del comando ya no puede conocerse',
       code: 'REQUEST_OUTCOME_UNKNOWN',
       retryable: false,
-    })
-  })
-
-  it('rechaza raw/extras y conserva el código de una purga legacy incompleta', async () => {
-    const api = electron.api()
-    electron.ipcRenderer.invoke
-      .mockResolvedValueOnce({ ok: true, value: { orphanRecords: 1, orphanBytes: 8, raw: 'secreto' } })
-      .mockResolvedValueOnce({
-        ok: false,
-        error: {
-          message: 'la purga física quedó pendiente',
-          code: 'LEGACY_QUARANTINE_PURGE_INCOMPLETE',
-          retryable: false,
-        },
-      })
-
-    await expect(api.legacyQuarantineSummary()).rejects.toThrow()
-    const failure = await api.legacyQuarantinePurge().then(
-      () => null,
-      (error: unknown) => error,
-    )
-    expect(leerErrorEstacion(failure)).toMatchObject({
-      message: 'la purga física quedó pendiente',
-      code: 'LEGACY_QUARANTINE_PURGE_INCOMPLETE',
-      retryable: false,
-    })
-  })
-
-  it('propaga el rechazo correlacionado de una aprobación sin convertirlo en fire-and-forget', async () => {
-    const api = electron.api()
-    const failure = Object.assign(new Error('la aprobación ya no existe'), { code: 'UNKNOWN_RESOURCE' })
-    electron.ipcRenderer.invoke.mockRejectedValueOnce(failure)
-
-    await expect(api.chatAprobar(ID, 'approval-expired', true, null)).rejects.toMatchObject({
-      code: 'UNKNOWN_RESOURCE',
-      message: 'la aprobación ya no existe',
     })
   })
 
@@ -279,102 +219,6 @@ describe('preload sandboxed', () => {
       'estacion:accessibility-support-changed',
       expect.any(Function),
     )
-  })
-
-  it('valida runtime, chat e historial devueltos por invokes privilegiados', async () => {
-    const api = electron.api()
-    electron.ipcRenderer.invoke.mockImplementation(async (channel: string) => {
-      if (channel === 'estacion:runtime-list') return [runtime]
-      if (channel === 'estacion:runtime-probe') {
-        return [{ runtimeId: runtime.runtimeId, available: true, version: '1.0.0', error: null }]
-      }
-      if (channel === 'estacion:chat-create') return chat
-      if (channel === 'estacion:worktree-source-inspect') return { ok: true, inspection: sourceInspection }
-      if (channel === 'estacion:worktree-source-init') {
-        return {
-          ok: false,
-          error: {
-            message: 'Git fue inicializado; crea el primer commit',
-            code: 'WORKTREE_EMPTY_REPOSITORY',
-            retryable: false,
-          },
-        }
-      }
-      if (channel === 'estacion:worktree-diff') return diffReview
-      if (channel === 'estacion:chat-history-before') {
-        return {
-          type: 'chat-history-page',
-          id: ID,
-          beforeSeq: 7,
-          eventos: [{ t: 'texto-final', texto: 'anterior' }],
-          secuencias: [6],
-          hasOlder: false,
-        }
-      }
-      return undefined
-    })
-
-    await expect(api.runtimeList()).resolves.toEqual([runtime])
-    await expect(api.runtimeProbe(runtime.runtimeId, 'native-compat')).resolves.toHaveLength(1)
-    await expect(api.chatCreate('/tmp/project', 'hola', runtime.runtimeId, 'native-compat')).resolves.toEqual(chat)
-    await expect(api.worktreeSourceInspect('/tmp/project')).resolves.toEqual(sourceInspection)
-    electron.ipcRenderer.invoke.mockResolvedValueOnce({
-      ok: false,
-      error: {
-        message: 'el directorio no contiene un repositorio Git',
-        code: 'NOT_A_GIT_REPOSITORY',
-        retryable: false,
-      },
-    })
-    await expect(api.worktreeSourceInspect('/tmp/project')).rejects.toMatchObject({
-      message: 'el directorio no contiene un repositorio Git',
-      code: 'NOT_A_GIT_REPOSITORY',
-      retryable: false,
-    })
-    await expect(api.worktreeSourceInit('/tmp/project')).resolves.toEqual({
-      ok: false,
-      error: {
-        message: 'Git fue inicializado; crea el primer commit',
-        code: 'WORKTREE_EMPTY_REPOSITORY',
-        retryable: false,
-      },
-    })
-    electron.ipcRenderer.invoke.mockResolvedValueOnce({ ok: true, inspection: sourceInspection })
-    await expect(api.worktreeSourceInit('/tmp/project')).resolves.toEqual({ ok: true, inspection: sourceInspection })
-    electron.ipcRenderer.invoke.mockResolvedValueOnce({
-      ok: false,
-      error: { message: 'inventado', code: 'BYPASS', retryable: false },
-    })
-    await expect(api.worktreeSourceInit('/tmp/project')).rejects.toThrow(/inválida/)
-    await expect(api.worktreeDiff(ID)).resolves.toEqual(diffReview)
-    await expect(api.chatHistoryBefore(ID, 7)).resolves.toMatchObject({ beforeSeq: 7, secuencias: [6] })
-    await expect(api.chatBorrar(ID)).resolves.toBeUndefined()
-    await expect(api.escribirPortapapeles('texto')).resolves.toBeUndefined()
-    expect(electron.ipcRenderer.invoke).toHaveBeenCalledWith(
-      'estacion:runtime-probe',
-      runtime.runtimeId,
-      'native-compat',
-    )
-    expect(electron.ipcRenderer.invoke).toHaveBeenCalledWith(
-      'estacion:chat-create',
-      '/tmp/project',
-      'hola',
-      runtime.runtimeId,
-      'native-compat',
-      null,
-    )
-
-    electron.ipcRenderer.invoke.mockResolvedValueOnce([{ ...runtime, runtimeId: '../escape' }])
-    await expect(api.runtimeList()).rejects.toThrow()
-    electron.ipcRenderer.invoke.mockResolvedValueOnce({
-      type: 'chat-history-page',
-      id: ID,
-      beforeSeq: 7,
-      eventos: [{ t: 'texto-final', texto: 'x' }],
-      secuencias: [],
-      hasOlder: false,
-    })
-    await expect(api.chatHistoryBefore(ID, 7)).rejects.toThrow(/eventos y secuencias/)
   })
 
   it('filtra notificaciones main→renderer y elimina exactamente su listener', () => {
@@ -409,6 +253,34 @@ describe('preload sandboxed', () => {
       electron.ipcRenderer.invoke.mockResolvedValueOnce(respuesta)
       await expect(api.admiteArranque()).resolves.toBe(admite)
     }
+  })
+
+  it('la mesa: un vistazo o una respuesta inválidos no llegan al renderer', async () => {
+    const api = electron.api()
+    const vistazo = {
+      type: 'peek',
+      lineas: ['hola'],
+      seq: 1,
+      responde: true,
+    } as const
+    electron.ipcRenderer.invoke.mockResolvedValueOnce(vistazo)
+    await expect(api.vistazo(ID)).resolves.toEqual(vistazo)
+    electron.ipcRenderer.invoke.mockResolvedValueOnce({ ...vistazo, lineas: ['a\u202eb'] })
+    await expect(api.vistazo(ID)).rejects.toThrow()
+    const respuesta = { seq: 1, texto: 'sigue' }
+    for (const resultado of [null, 'cambio', 'sin-conexion'] as const) {
+      electron.ipcRenderer.invoke.mockResolvedValueOnce(resultado)
+      await expect(api.responder(ID, respuesta)).resolves.toBe(resultado)
+    }
+    electron.ipcRenderer.invoke.mockResolvedValueOnce('otra cosa')
+    await expect(api.responder(ID, respuesta)).rejects.toThrow()
+    electron.ipcRenderer.invoke.mockClear()
+    await expect(api.responder(ID, { ...respuesta, texto: 'a\u001bb' })).rejects.toThrow(/inválidos/)
+    expect(electron.ipcRenderer.invoke).not.toHaveBeenCalled()
+    electron.ipcRenderer.invoke.mockResolvedValueOnce(true)
+    await expect(api.admiteMesa()).resolves.toBe(true)
+    api.atencionVista(ID, 3)
+    expect(electron.ipcRenderer.send).toHaveBeenLastCalledWith('estacion:atencion-vista', ID, 3)
   })
 
   it('del último comando solo acepta una línea que se pueda dejar escrita', async () => {
@@ -481,19 +353,13 @@ describe('preload sandboxed', () => {
     }
   })
 
-  it('rechaza respuestas de portapapeles por bytes UTF-8 y rutas manipuladas', async () => {
+  it('rechaza respuestas de portapapeles por bytes UTF-8 y booleanos que no lo son', async () => {
     const api = electron.api()
     electron.ipcRenderer.invoke.mockResolvedValueOnce('😀'.repeat(262_144))
     await expect(api.leerPortapapeles()).resolves.toHaveLength(524_288)
 
     electron.ipcRenderer.invoke.mockResolvedValueOnce('😀'.repeat(262_145))
     await expect(api.leerPortapapeles()).rejects.toThrow(/respuesta inválida/)
-    electron.ipcRenderer.invoke.mockResolvedValueOnce('/tmp/project')
-    await expect(api.elegirDirectorio()).resolves.toBe('/tmp/project')
-    electron.ipcRenderer.invoke.mockResolvedValueOnce(null)
-    await expect(api.elegirDirectorio()).resolves.toBeNull()
-    electron.ipcRenderer.invoke.mockResolvedValueOnce('../escape')
-    await expect(api.elegirDirectorio()).rejects.toThrow(/respuesta inválida/)
     electron.ipcRenderer.invoke.mockResolvedValueOnce(true)
     await expect(api.actualizacionPendiente()).resolves.toBe(true)
     electron.ipcRenderer.invoke.mockResolvedValueOnce('sí')

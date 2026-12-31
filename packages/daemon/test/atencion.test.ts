@@ -390,3 +390,30 @@ test('lo público cumple el protocolo y no lleva lo interno', () => {
     expect(sessionAttentionSchema.parse(publica)).toEqual(publica)
   }
 })
+
+describe('un menú que solo se ve en la pantalla', () => {
+  const menu = (visible: boolean): Senal => ({ tipo: 'menu', visible })
+  const ESPERA = { state: 'needs-you', source: 'sequence', reason: 'waiting' }
+
+  test('necesita hasta que desaparece: ni mirarlo, ni teclear, ni un pitido lo cambian', () => {
+    const puesto = tras(C, menu(true))
+    expect(puesto).toMatchObject(ESPERA)
+    expect(aplicarSenal(puesto, menu(true), T0)).toBe(puesto)
+    expect(aplicarSenal(puesto, ENTRADA, T0)).toBe(puesto)
+    expect(aplicarSenal(puesto, AVISO, T0)).toBe(puesto)
+    expect(visto(puesto)).toMatchObject({ ...ESPERA, seen: true })
+    expect(aplicarSenal(visto(puesto), menu(false), T0)).toMatchObject({ state: 'busy', source: 'mark', menu: false })
+    expect(tras(C, menu(true), D(0))).toMatchObject({ state: 'idle', menu: false })
+    expect(tras(menu(true), A)).toMatchObject({ state: 'idle', menu: false })
+  })
+
+  test('lo que el agente diga de sí mismo manda', () => {
+    for (const dicho of [programa('working'), evento('inicio')]) {
+      const estado = tras(C, dicho)
+      expect(aplicarSenal(estado, menu(true), T0)).toBe(estado)
+      expect(aplicarSenal(estado, menu(false), T0)).toBe(estado)
+      expect(tras(C, menu(true), dicho)).toMatchObject({ state: estado.state, menu: false })
+    }
+    expect(sessionAttentionSchema.safeParse(atencionPublica(tras(C, menu(true)))).success).toBe(true)
+  })
+})

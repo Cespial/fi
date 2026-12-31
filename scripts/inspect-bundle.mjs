@@ -102,36 +102,18 @@ const [packagedIcon, sourceIcon] = await Promise.all([
 ])
 if (!packagedIcon.equals(sourceIcon)) throw new Error('el icono empaquetado no es apps/estacion/build/icon.icns')
 const nodePty = `${paths.daemon}/node_modules/node-pty`
-const claudeSdk = `${paths.daemon}/node_modules/@anthropic-ai/claude-agent-sdk`
-const claudeNative = `${paths.daemon}/node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64`
-const codexPackage = `${paths.daemon}/node_modules/@openai/codex`
-const codexNative = `${paths.daemon}/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin`
 const ptyAddon = `${nodePty}/prebuilds/darwin-arm64/pty.node`
 const spawnHelper = `${nodePty}/prebuilds/darwin-arm64/spawn-helper`
-const claude = `${claudeNative}/claude`
-const codexCodeModeHost = `${codexNative}/bin/codex-code-mode-host`
-const codexRipgrep = `${codexNative}/codex-path/rg`
-const codexZsh = `${codexNative}/codex-resources/zsh/bin/zsh`
 
 await Promise.all([
   requirePath(paths.asar, 'app.asar'),
   requirePath(paths.infoPlist, 'Info.plist'),
   requirePath(paths.daemonEntry, 'daemon compilado'),
-  requirePath(paths.claudeHelperEntry, 'helper aislado de Claude'),
   requirePath(paths.bucleEntry, 'fi-bucle'),
   requirePath(`${nodePty}/package.json`, 'manifest de node-pty'),
   requirePath(`${nodePty}/lib/index.js`, 'runtime de node-pty'),
   requirePath(ptyAddon, 'addon arm64 de node-pty'),
   requireExecutable(spawnHelper, 'spawn-helper'),
-  requirePath(`${claudeSdk}/package.json`, 'manifest del SDK de Claude'),
-  requirePath(`${claudeSdk}/sdk.mjs`, 'runtime del SDK de Claude'),
-  requireExecutable(claude, 'binario oficial de Claude'),
-  requirePath(`${codexPackage}/package.json`, 'manifest oficial de Codex'),
-  requirePath(`${codexPackage}/bin/codex.js`, 'launcher oficial de Codex'),
-  requireExecutable(paths.codexExecutable, 'binario oficial de Codex'),
-  requireExecutable(codexCodeModeHost, 'host code-mode de Codex'),
-  requireExecutable(codexRipgrep, 'ripgrep de Codex'),
-  requireExecutable(codexZsh, 'zsh de Codex'),
   requireExecutable(paths.executable, 'ejecutable de fi'),
 ])
 
@@ -139,22 +121,13 @@ await Promise.all([
   requireArm64(paths.executable, 'fi'),
   requireArm64(ptyAddon, 'node-pty'),
   requireArm64(spawnHelper, 'spawn-helper'),
-  requireArm64(claude, 'Claude'),
-  requireArm64(paths.codexExecutable, 'Codex'),
-  requireArm64(codexCodeModeHost, 'Codex code-mode host'),
-  requireArm64(codexRipgrep, 'Codex ripgrep'),
-  requireArm64(codexZsh, 'Codex zsh'),
 ])
 
-const manifests = [
-  [`${claudeSdk}/package.json`, '0.3.227', 'SDK de Claude'],
-  [`${codexPackage}/package.json`, '0.149.0', 'Codex'],
-]
-for (const [manifest, expectedVersion, label] of manifests) {
-  const parsed = JSON.parse(await readFile(manifest, 'utf8'))
-  if (parsed.version !== expectedVersion) {
-    throw new Error(`${label} empaquetado tiene versión ${parsed.version}; se esperaba ${expectedVersion}`)
-  }
+// Lo que se quitó con el chat propio pesaba más que el resto de la app: que no vuelva sin querer.
+const enDaemon = (await readdir(paths.daemon)).sort().join()
+const modulos = (await readdir(`${paths.daemon}/node_modules`)).join()
+if (enDaemon !== 'fi-bucle.mjs,node_modules,termd.mjs' || modulos !== 'node-pty') {
+  throw new Error(`Resources/daemon lleva algo de más: ${enDaemon} · node_modules: ${modulos}`)
 }
 
 const fuses = await getCurrentFuseWire(paths.executable)
@@ -184,13 +157,18 @@ if (!integrityPlist.includes('Resources/app.asar') || !integrityPlist.includes('
 }
 
 const entries = listPackage(paths.asar)
-for (const required of ['/out/main/index.js', '/out/preload/index.cjs']) {
+for (const required of [
+  '/out/main/index.js',
+  '/out/main/conversaciones.js',
+  '/out/main/encargos.js',
+  '/out/preload/index.cjs',
+]) {
   if (!entries.includes(required)) throw new Error(`app.asar no contiene ${required}`)
 }
 if (!entries.some((entry) => entry.startsWith('/out/renderer/'))) {
   throw new Error('app.asar no contiene el renderer')
 }
-for (const forbidden of ['/node_modules/tsx', '/packages/daemon', '/packages/protocol']) {
+for (const forbidden of ['/node_modules', '/packages']) {
   if (entries.some((entry) => entry === forbidden || entry.startsWith(`${forbidden}/`))) {
     throw new Error(`app.asar contiene una dependencia de desarrollo prohibida: ${forbidden}`)
   }
@@ -210,7 +188,6 @@ if (
   !mainSource.includes('app.getPath("userData")') ||
   !mainSource.includes('socketPath(userData)') ||
   !mainSource.includes('environment.ESTACION_USER_DATA_DIR = userData') ||
-  !mainSource.includes('environment.ESTACION_CODEX_EXECUTABLE = codexExecutable') ||
   !mainSource.includes('!app.isPackaged &&') ||
   /env:\s*\{\s*\.\.\.process\.env/.test(mainSource)
 ) {
@@ -230,7 +207,6 @@ if (
 }
 
 const daemonSource = await readFile(paths.daemonEntry, 'utf8')
-const claudeHelperSource = await readFile(paths.claudeHelperEntry, 'utf8')
 if (/\bfrom\s+["']@estacion\//.test(daemonSource) || /\bimport\(["']@estacion\//.test(daemonSource)) {
   throw new Error('el daemon conserva imports de paquetes fuente del monorepo')
 }
@@ -243,16 +219,6 @@ const embedsVersionedSocket =
 if (!embedsProtocolMajor || !embedsVersionedSocket || !daemonSource.includes('installation-token-v1')) {
   throw new Error('el daemon compilado no contiene el socket versionado y su autenticación local')
 }
-if (!daemonSource.includes('ESTACION_CODEX_EXECUTABLE')) {
-  throw new Error('CodexRuntime no consume el binario oficial fijado por el host')
-}
-if (daemonSource.includes('@anthropic-ai/claude-agent-sdk')) {
-  throw new Error('termd contiene el SDK de Claude fuera del helper aislado')
-}
-if (!daemonSource.includes('claude-helper.mjs') || !claudeHelperSource.includes('@anthropic-ai/claude-agent-sdk')) {
-  throw new Error('el bundle no separa termd del helper oficial de Claude')
-}
-
 // Arranca con el mismo binario que usará en la terminal: sin argumentos solo explica su uso.
 const uso = await execFileAsync(paths.executable, [paths.bucleEntry], {
   env: { ELECTRON_RUN_AS_NODE: '1', HOME: '/var/empty', PATH: '/usr/bin:/bin' },
@@ -283,10 +249,7 @@ async function inspeccionarMicrofono() {
     // Un guion ejecutable no tiene firma.
     const suya = await firmaDe(path).catch(() => null)
     if (suya === null || !suya.permisos.includes(MICROFONO)) continue
-    // Claude lo trae de fábrica para su /voice; el release lo vuelve a firmar sin él.
-    const deFabrica =
-      !endurecido && path === claude && suya.firma.includes('Authority=Developer ID Application: Anthropic')
-    if (!deFabrica) throw new Error(`lleva el permiso de micrófono y no debe: ${path}`)
+    throw new Error(`lleva el permiso de micrófono y no debe: ${path}`)
   }
   return endurecido
     ? 'permiso de micrófono: solo fi y fi-dictado'
@@ -329,6 +292,4 @@ const dictado = await inspeccionarDictado()
 const microfono = await inspeccionarMicrofono()
 
 console.log(`bundle válido: ${paths.appPath}`)
-console.log(
-  `app.asar: ${entries.length} entradas; daemon, helper aislado, Claude y Codex: arm64; ${dictado}; ${microfono}`,
-)
+console.log(`app.asar: ${entries.length} entradas; daemon: arm64; ${dictado}; ${microfono}`)

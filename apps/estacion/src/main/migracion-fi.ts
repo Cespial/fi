@@ -15,24 +15,10 @@ export function carpetaDeEstacion(appData: string): string {
  * Lo único que se conserva de la carpeta vieja. Es una lista cerrada: cachés,
  * bloqueos de Chromium, sockets y token del daemon se regeneran solos.
  */
-const CONSERVAR = [
-  'Local Storage',
-  'chats',
-  join('runtimes', 'claude'),
-  join('runtimes', 'codex'),
-  join('zdot', '.zsh_history'),
-]
+const CONSERVAR = ['Local Storage', join('zdot', '.zsh_history')]
 
 function esBloqueo(nombre: string): boolean {
   return nombre === 'LOCK' || nombre === 'lockfile' || nombre.startsWith('Singleton')
-}
-
-/**
- * Copias privadas del login de Codex y Claude, y sus temporales. El daemon las
- * rehace desde `~/.codex` y `~/.claude` antes de usar cada runtime.
- */
-function esCredencial(nombre: string): boolean {
-  return nombre === 'auth.json' || nombre === '.credentials.json' || /^\.(?:auth|credentials)-.*\.tmp$/.test(nombre)
 }
 
 function codigo(error: unknown): string | undefined {
@@ -64,14 +50,14 @@ async function copiarArchivo(origen: string, destino: string): Promise<void> {
   await chmod(destino, 0o600)
 }
 
-/** Copia archivos y carpetas; enlaces, sockets, bloqueos y credenciales se quedan atrás. */
+/** Copia archivos y carpetas; enlaces, sockets y bloqueos se quedan atrás. */
 async function copiarArbol(origen: string, destino: string): Promise<void> {
   const tipo = await lstat(origen)
   if (tipo.isFile()) return copiarArchivo(origen, destino)
   if (!tipo.isDirectory()) return
   await mkdir(destino, { mode: 0o700 })
   for (const nombre of await readdir(origen)) {
-    if (esBloqueo(nombre) || esCredencial(nombre)) continue
+    if (esBloqueo(nombre)) continue
     await copiarArbol(join(origen, nombre), join(destino, nombre))
   }
 }

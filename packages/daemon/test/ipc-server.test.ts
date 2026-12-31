@@ -10,34 +10,19 @@ import {
   FrameDecoder,
   initializeMessage,
   loadOrCreateInstallationToken,
-  MAX_CHAT_LIST_TOTAL_ITEMS,
-  MAX_LEGACY_QUARANTINE_RECORDS,
   MAX_PTY_SNAPSHOT_BYTES,
   MAX_SESSION_LIST_TOTAL_ITEMS,
   requestMessage,
-  type ChatInfo,
   type ClientCommand,
   type Frame,
   type ServerMessage,
   type SessionInfo,
 } from '@estacion/protocol'
-import type { ChatEvent } from '@estacion/protocol'
-import type { AgentAdapter, TurnoOpciones } from '../src/agent-adapter.js'
-import { AgentHostError } from '../src/agent-runtime.js'
-import { ChatManager } from '../src/chat-manager.js'
-import { ChatStore, LegacyOrphanQuarantinePurgeIncompleteError } from '../src/chat-store.js'
 import { Client, IpcServer, SnapshotCapacityError, SnapshotLimiter } from '../src/ipc-server.js'
 import { PtyWriteQueueCompatibilityError, PtyWriteQueueOverloadedError } from '../src/pty-host.js'
 import { SessionManager } from '../src/session-manager.js'
-import { WorktreeError } from '../src/worktree-manager.js'
-import { FAKE_RUNTIME_ID, hostForAdapter } from './runtime-fake.js'
-
-class AdapterFalso implements AgentAdapter {
-  async *ejecutarTurno(_o: TurnoOpciones): AsyncIterable<ChatEvent> {}
-}
 
 let manager: SessionManager
-let chats: ChatManager
 let server: IpcServer
 let socket: Socket
 let path: string
@@ -63,26 +48,6 @@ interface TestMessage {
   sessions: TestSession[]
   snapshot: string
   error?: { code: string; message: string; retryable?: boolean }
-  subscriptionId?: string
-}
-
-function chatInfo(index: number, pathLength: number): ChatInfo {
-  const cwd = `/${'p'.repeat(Math.max(1, pathLength - 1))}`
-  return {
-    id: index.toString(16).padStart(16, '0'),
-    runtimeId: FAKE_RUNTIME_ID,
-    profile: 'native-compat',
-    sourceCwd: cwd,
-    cwd,
-    worktree: null,
-    titulo: `chat-${index}`,
-    name: null,
-    ultimoMensaje: '',
-    estado: 'waiting',
-    createdAt: index,
-    ultimaActividad: index,
-    sessionId: null,
-  }
 }
 
 function sessionInfo(index: number, pathLength: number): SessionInfo {
@@ -154,19 +119,13 @@ class ClientTestSocket extends EventEmitter {
   }
 }
 
-function decodeSocketWrites(socket: ClientTestSocket): Frame[] {
-  const decoder = new FrameDecoder()
-  return socket.writes.flatMap((write) => decoder.push(write))
-}
-
 beforeEach(async () => {
   received.length = 0
   requestSequence = 0
   const dir = await mkdtemp(join(tmpdir(), 'estacion-ipc-'))
   path = join(dir, 'daemon.sock')
   manager = new SessionManager()
-  chats = new ChatManager(new ChatStore(join(dir, 'chats')), hostForAdapter(new AdapterFalso()), {})
-  server = new IpcServer(manager, chats, { authToken: TEST_TOKEN })
+  server = new IpcServer(manager, { authToken: TEST_TOKEN })
   await server.listen(path)
   socket = connect(path)
   const decoder = new FrameDecoder()
@@ -181,7 +140,6 @@ afterEach(async () => {
   socket.destroy()
   await server.close()
   manager.disposeAll()
-  await chats.disposeAll()
 })
 
 /** Espera a que llegue una trama de control que cumpla el predicado. */
@@ -296,30 +254,11 @@ test('control y datos antes de initialize fallan cerrados sin ejecutar comandos 
   if (!malformedPeer.peer.destroyed) await new Promise<void>((resolve) => malformedPeer.peer.once('close', resolve))
 })
 
-test('token autogenerado, broadcasts y streaming nunca filtran eventos a peers sin autenticar', async () => {
-  let releaseTurn!: () => void
-  let markTurnStarted!: () => void
-  const turnGate = new Promise<void>((resolve) => {
-    releaseTurn = resolve
-  })
-  const turnStarted = new Promise<void>((resolve) => {
-    markTurnStarted = resolve
-  })
-  class StreamingAdapter implements AgentAdapter {
-    async *ejecutarTurno(_options: TurnoOpciones): AsyncIterable<ChatEvent> {
-      markTurnStarted()
-      await turnGate
-      yield { t: 'texto-parcial', delta: 'parcial seguro' }
-      yield { t: 'pensamiento', texto: 'razonamiento seguro' }
-      yield { t: 'texto-final', texto: 'respuesta durable' }
-    }
-  }
-
+test('token autogenerado y broadcasts nunca filtran eventos a peers sin autenticar', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'estacion-generated-token-'))
   const localPath = join(dir, 'daemon.sock')
   const localManager = new SessionManager()
-  const localChats = new ChatManager(new ChatStore(join(dir, 'chats')), hostForAdapter(new StreamingAdapter()), {})
-  const localServer = new IpcServer(localManager, localChats, { initializeTimeoutMs: 30_000 })
+  const localServer = new IpcServer(localManager, { initializeTimeoutMs: 30_000 })
   let authenticated: Socket | undefined
   let unauthenticated: Socket | undefined
   try {
@@ -363,76 +302,14 @@ test('token autogenerado, broadcasts y streaming nunca filtran eventos a peers s
       .poll(() => frames.map(controlMessage).find((message) => message?.t === 'exit'), { timeout: 10_000 })
       .toMatchObject({ exitCode: 7 })
 
-    authenticated.write(
-      encodeFrame(
-        requestMessage('streaming-create', {
-          t: 'chat-create',
-          cwd: process.cwd(),
-          prompt: 'prueba streaming',
-          runtimeId: FAKE_RUNTIME_ID,
-          profile: 'native-compat',
-        }),
-      ),
-    )
-    await turnStarted
-    const chatId = await vi.waitFor(() => {
-      const response = frames
-        .map(controlMessage)
-        .find((message) => message?.t === 'response' && message.id === 'streaming-create') as
-        (TestMessage & { result?: { chat?: { id?: string } } }) | undefined
-      expect(response).toMatchObject({ ok: true, result: { type: 'chat-created' } })
-      expect(response?.result?.chat?.id).toMatch(/^[0-9a-f]{16}$/)
-      return response!.result!.chat!.id!
-    })
-
-    authenticated.write(
-      encodeFrame(
-        requestMessage('streaming-subscribe', {
-          t: 'chat-subscribe',
-          id: chatId,
-          subscriptionId: 'streaming-subscription',
-          afterSeq: 0,
-        }),
-      ),
-    )
-    await expect
-      .poll(() => frames.map(controlMessage).find((message) => message?.id === 'streaming-subscribe'))
-      .toMatchObject({ ok: true })
-    await expect
-      .poll(() => frames.map(controlMessage).find((message) => message?.t === 'chat-transcript'))
-      .toMatchObject({ id: chatId, eventos: [{ t: 'turno-usuario', texto: 'prueba streaming' }] })
-
-    releaseTurn()
-    await expect
-      .poll(() =>
-        frames
-          .map(controlMessage)
-          .filter((message) => message?.t === 'chat-delta')
-          .map((message) => (message as TestMessage & { evento: ChatEvent }).evento.t),
-      )
-      .toEqual(['texto-parcial', 'pensamiento'])
-    await expect
-      .poll(() =>
-        frames
-          .map(controlMessage)
-          .find(
-            (message) =>
-              message?.t === 'chat-event' &&
-              (message as TestMessage & { evento: ChatEvent }).evento.t === 'texto-final',
-          ),
-      )
-      .toMatchObject({ id: chatId, evento: { t: 'texto-final', texto: 'respuesta durable' } })
-
-    // Ni cambios de listas, ni exit, ni eventos durable/efímeros cruzan la
-    // frontera de autenticación mientras el segundo peer no inicializa.
+    // Ni los cambios de lista ni el `exit` cruzan la frontera de autenticación
+    // mientras el segundo peer no inicializa.
     expect(Buffer.concat(unauthenticatedBytes)).toHaveLength(0)
   } finally {
-    releaseTurn()
     authenticated?.destroy()
     unauthenticated?.destroy()
     await localServer.close()
     localManager.disposeAll()
-    await localChats.disposeAll()
   }
 })
 
@@ -448,17 +325,16 @@ test('valida presupuestos IPC en construcción antes de aceptar sockets', () => 
     { maxSnapshotsInFlight: 0 },
   ]
   for (const options of invalidOptions) {
-    expect(() => new IpcServer(manager, chats, { authToken: TEST_TOKEN, ...options })).toThrow(/entero positivo/)
+    expect(() => new IpcServer(manager, { authToken: TEST_TOKEN, ...options })).toThrow(/entero positivo/)
   }
-  expect(() => new IpcServer(manager, chats, { authToken: 'token-no-hex' })).toThrow()
+  expect(() => new IpcServer(manager, { authToken: 'token-no-hex' })).toThrow()
 })
 
 test('rechaza clientes por encima del límite sin desalojar al cliente ya autenticado', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'estacion-max-clients-'))
   const localPath = join(dir, 'daemon.sock')
   const localManager = new SessionManager()
-  const localChats = new ChatManager(new ChatStore(join(dir, 'chats')), hostForAdapter(new AdapterFalso()), {})
-  const localServer = new IpcServer(localManager, localChats, { authToken: TEST_TOKEN, maxClients: 1 })
+  const localServer = new IpcServer(localManager, { authToken: TEST_TOKEN, maxClients: 1 })
   await localServer.listen(localPath)
 
   const first = connect(localPath)
@@ -483,70 +359,6 @@ test('rechaza clientes por encima del límite sin desalojar al cliente ya autent
   first.destroy()
   await localServer.close()
   localManager.disposeAll()
-  await localChats.disposeAll()
-})
-
-test('rechaza operaciones de runtime que no se negociaron en initialize', async () => {
-  const legacy = connect(path)
-  const frames: Frame[] = []
-  const decoder = new FrameDecoder()
-  legacy.on('data', (chunk) => frames.push(...decoder.push(chunk)))
-  await new Promise<void>((resolve) => legacy.once('connect', resolve))
-  legacy.write(
-    encodeFrame({
-      ...initializeMessage('legacy-init', TEST_TOKEN),
-      capabilities: ['request-response', 'binary-pty'],
-    }),
-  )
-  await expect.poll(() => frames.some((frame) => controlMessage(frame)?.t === 'initialized')).toBe(true)
-  legacy.write(encodeFrame(requestMessage('legacy-runtime', { t: 'runtime-list' })))
-  await expect
-    .poll(() => frames.map(controlMessage).find((message) => message?.error?.code === 'UNSUPPORTED_CAPABILITY'))
-    .toBeDefined()
-  legacy.write(encodeFrame(requestMessage('legacy-worktree', { t: 'worktree-source-inspect', cwd: '/repo' })))
-  await expect
-    .poll(() =>
-      frames
-        .map(controlMessage)
-        .find((message) => message?.id === 'legacy-worktree' && message.error?.code === 'UNSUPPORTED_CAPABILITY'),
-    )
-    .toBeDefined()
-  legacy.write(encodeFrame(requestMessage('legacy-worktree-init', { t: 'worktree-source-init', cwd: '/repo' })))
-  await expect
-    .poll(() =>
-      frames
-        .map(controlMessage)
-        .find((message) => message?.id === 'legacy-worktree-init' && message.error?.code === 'UNSUPPORTED_CAPABILITY'),
-    )
-    .toBeDefined()
-  legacy.destroy()
-})
-
-test('mantiene review en 3.4 pero gatea worktree-source-init hasta 3.5', async () => {
-  const legacy = connect(path)
-  const frames: Frame[] = []
-  const decoder = new FrameDecoder()
-  legacy.on('data', (chunk) => frames.push(...decoder.push(chunk)))
-  await new Promise<void>((resolve) => legacy.once('connect', resolve))
-  const initialize = initializeMessage('minor-34-init', TEST_TOKEN)
-  legacy.write(encodeFrame({ ...initialize, protocol: { major: initialize.protocol.major, minor: 4 } }))
-  const initialized = await vi.waitFor(() => {
-    const message = frames.map(controlMessage).find((entry) => entry?.t === 'initialized') as
-      (TestMessage & { capabilities?: string[] }) | undefined
-    expect(message).toBeDefined()
-    return message!
-  })
-  expect(initialized.capabilities).toContain('managed-worktree-review')
-
-  legacy.write(encodeFrame(requestMessage('minor-34-source-init', { t: 'worktree-source-init', cwd: '/repo' })))
-  await expect
-    .poll(() =>
-      frames
-        .map(controlMessage)
-        .find((message) => message?.id === 'minor-34-source-init' && message.error?.code === 'UNSUPPORTED_CAPABILITY'),
-    )
-    .toMatchObject({ error: { retryable: false } })
-  legacy.destroy()
 })
 
 test('negocia comandos UI autoritativos solo desde protocolo 3.6', async () => {
@@ -592,7 +404,7 @@ test('un cliente 3.7 negocia 3.7 y no ve nada de la atención', async () => {
   const initialize = initializeMessage('minor-37-init', TEST_TOKEN)
   // El enum de capabilities de un cliente 3.7 es cerrado: una de más tumbaría su handshake.
   const de37 = initialize.capabilities.filter(
-    (capability) => capability !== 'session-attention' && capability !== 'routines',
+    (capability) => !['session-attention', 'routines', 'attempts', 'desk'].includes(capability),
   )
   legacy.write(
     encodeFrame({ ...initialize, protocol: { major: initialize.protocol.major, minor: 7 }, capabilities: de37 }),
@@ -607,200 +419,7 @@ test('un cliente 3.7 negocia 3.7 y no ve nada de la atención', async () => {
   legacy.destroy()
 })
 
-test('autentica, negocia y acota el mantenimiento de cuarentena legacy huérfana desde protocolo 3.7', async () => {
-  const summary = vi.spyOn(chats, 'resumenCuarentenaLegacyHuerfana').mockResolvedValue({
-    orphanRecords: 2,
-    orphanBytes: 9,
-  })
-  const purge = vi.spyOn(chats, 'purgarCuarentenaLegacyHuerfana').mockResolvedValue({
-    orphanRecords: 0,
-    orphanBytes: 0,
-  })
-
-  const unauthenticated = connect(path)
-  const unauthenticatedFrames: Frame[] = []
-  const unauthenticatedDecoder = new FrameDecoder()
-  unauthenticated.on('data', (chunk) => unauthenticatedFrames.push(...unauthenticatedDecoder.push(chunk)))
-  await new Promise<void>((resolve) => unauthenticated.once('connect', resolve))
-  unauthenticated.write(encodeFrame(requestMessage('quarantine-without-auth', { t: 'legacy-quarantine-summary' })))
-  await expect
-    .poll(() => unauthenticatedFrames.map(controlMessage).find((message) => message?.code === 'INITIALIZE_REQUIRED'))
-    .toBeDefined()
-  expect(summary).not.toHaveBeenCalled()
-  if (!unauthenticated.destroyed) await new Promise<void>((resolve) => unauthenticated.once('close', resolve))
-
-  const legacy = connect(path)
-  const legacyFrames: Frame[] = []
-  const legacyDecoder = new FrameDecoder()
-  legacy.on('data', (chunk) => legacyFrames.push(...legacyDecoder.push(chunk)))
-  await new Promise<void>((resolve) => legacy.once('connect', resolve))
-  const initialize = initializeMessage('quarantine-minor-36', TEST_TOKEN)
-  legacy.write(encodeFrame({ ...initialize, protocol: { major: initialize.protocol.major, minor: 6 } }))
-  await expect
-    .poll(() => legacyFrames.map(controlMessage).find((message) => message?.t === 'initialized'))
-    .toMatchObject({ capabilities: expect.not.arrayContaining(['legacy-quarantine-maintenance']) })
-  legacy.write(encodeFrame(requestMessage('quarantine-legacy', { t: 'legacy-quarantine-summary' })))
-  await expect
-    .poll(() => legacyFrames.map(controlMessage).find((message) => message?.id === 'quarantine-legacy'))
-    .toMatchObject({ ok: false, error: { code: 'UNSUPPORTED_CAPABILITY', retryable: false } })
-  legacy.destroy()
-
-  socket.write(encodeFrame(requestMessage('quarantine-summary', { t: 'legacy-quarantine-summary' })))
-  await expect
-    .poll(() => received.map(controlMessage).find((message) => message?.id === 'quarantine-summary'))
-    .toMatchObject({
-      ok: true,
-      result: { type: 'legacy-quarantine-summary', orphanRecords: 2, orphanBytes: 9 },
-    })
-  socket.write(encodeFrame(requestMessage('quarantine-purge', { t: 'legacy-quarantine-purge' })))
-  await expect
-    .poll(() => received.map(controlMessage).find((message) => message?.id === 'quarantine-purge'))
-    .toMatchObject({
-      ok: true,
-      result: { type: 'legacy-quarantine-summary', orphanRecords: 0, orphanBytes: 0 },
-    })
-
-  purge.mockRejectedValueOnce(new LegacyOrphanQuarantinePurgeIncompleteError())
-  socket.write(encodeFrame(requestMessage('quarantine-incomplete', { t: 'legacy-quarantine-purge' })))
-  await expect
-    .poll(() => received.map(controlMessage).find((message) => message?.id === 'quarantine-incomplete'))
-    .toMatchObject({
-      ok: false,
-      error: { code: 'LEGACY_QUARANTINE_PURGE_INCOMPLETE', retryable: false },
-    })
-
-  const busy = Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' })
-  purge.mockRejectedValueOnce(busy)
-  socket.write(encodeFrame(requestMessage('quarantine-busy', { t: 'legacy-quarantine-purge' })))
-  await expect
-    .poll(() => received.map(controlMessage).find((message) => message?.id === 'quarantine-busy'))
-    .toMatchObject({
-      ok: false,
-      error: { code: 'LEGACY_QUARANTINE_PURGE_INCOMPLETE', retryable: false },
-    })
-
-  summary.mockResolvedValueOnce({ orphanRecords: MAX_LEGACY_QUARANTINE_RECORDS + 1, orphanBytes: 0 })
-  socket.write(encodeFrame(requestMessage('quarantine-unbounded', { t: 'legacy-quarantine-summary' })))
-  await expect
-    .poll(() => received.map(controlMessage).find((message) => message?.id === 'quarantine-unbounded'))
-    .toMatchObject({ ok: false, error: { code: 'INTERNAL_ERROR', retryable: false } })
-})
-
-test('negocia managed-worktree-review hacia abajo si faltan sus capabilities base', async () => {
-  const partial = connect(path)
-  const frames: Frame[] = []
-  const decoder = new FrameDecoder()
-  partial.on('data', (chunk) => frames.push(...decoder.push(chunk)))
-  await new Promise<void>((resolve) => partial.once('connect', resolve))
-  partial.write(
-    encodeFrame({
-      ...initializeMessage('partial-worktree-init', TEST_TOKEN),
-      capabilities: ['request-response', 'sequenced-chat-replay', 'agent-runtimes', 'managed-worktree-review'],
-    }),
-  )
-  const initialized = await vi.waitFor(() => {
-    const message = frames.map(controlMessage).find((entry) => entry?.t === 'initialized') as
-      (TestMessage & { capabilities?: string[] }) | undefined
-    expect(message).toBeDefined()
-    return message!
-  })
-  expect(initialized.capabilities).toContain('agent-runtimes')
-  expect(initialized.capabilities).not.toContain('managed-worktree-review')
-
-  partial.write(encodeFrame(requestMessage('partial-worktree-request', { t: 'worktree-source-inspect', cwd: '/repo' })))
-  await expect
-    .poll(() =>
-      frames
-        .map(controlMessage)
-        .find(
-          (message) => message?.id === 'partial-worktree-request' && message.error?.code === 'UNSUPPORTED_CAPABILITY',
-        ),
-    )
-    .toBeDefined()
-  partial.destroy()
-})
-
-test('expone descriptors/probes de runtime mediante respuestas tipadas', async () => {
-  socket.write(encodeFrame(requestMessage('runtime-list-typed', { t: 'runtime-list' })))
-  await expect
-    .poll(() => received.map(controlMessage).find((message) => message?.id === 'runtime-list-typed'))
-    .toMatchObject({
-      ok: true,
-      result: { type: 'runtime-list', runtimes: [expect.objectContaining({ runtimeId: FAKE_RUNTIME_ID })] },
-    })
-
-  socket.write(
-    encodeFrame(
-      requestMessage('runtime-probe-typed', {
-        t: 'runtime-probe',
-        runtimeId: FAKE_RUNTIME_ID,
-        profile: 'native-compat',
-      }),
-    ),
-  )
-  await expect
-    .poll(() => received.map(controlMessage).find((message) => message?.id === 'runtime-probe-typed'))
-    .toMatchObject({ ok: true, result: { type: 'runtime-probe', probes: [expect.any(Object)] } })
-
-  socket.write(encodeFrame(requestMessage('runtime-probe-default-profile', { t: 'runtime-probe' })))
-  await expect
-    .poll(() => received.map(controlMessage).find((message) => message?.id === 'runtime-probe-default-profile'))
-    .toMatchObject({ ok: true, result: { type: 'runtime-probe', probes: [expect.any(Object)] } })
-})
-
-test('expone inspección y diff de worktree como respuestas correlacionadas', async () => {
-  const commit = 'a'.repeat(40)
-  const revision = 'b'.repeat(64)
-  const inspect = vi.spyOn(chats, 'inspectWorktreeSource').mockResolvedValue({
-    type: 'worktree-source-inspection',
-    repositoryRoot: '/repo',
-    baseCommit: commit,
-    trackedChanges: true,
-    trackedRevision: revision,
-    trackedPatchPreview: 'preview',
-    trackedPatchTruncated: false,
-    untrackedChanges: true,
-  })
-  const initialize = vi.spyOn(chats, 'initializeWorktreeSource').mockResolvedValue({
-    type: 'worktree-source-inspection',
-    repositoryRoot: '/repo',
-    baseCommit: commit,
-    trackedChanges: false,
-    trackedRevision: null,
-    trackedPatchPreview: '',
-    trackedPatchTruncated: false,
-    untrackedChanges: true,
-  })
-  const diff = vi.spyOn(chats, 'worktreeDiff').mockResolvedValue({
-    type: 'worktree-diff',
-    id: '0123456789abcdef',
-    branch: 'estacion/0123456789abcdef-review',
-    baseCommit: commit,
-    headCommit: commit,
-    patch: 'diff',
-    truncated: false,
-    generatedAt: 1,
-  })
-
-  socket.write(encodeFrame(requestMessage('worktree-inspect', { t: 'worktree-source-inspect', cwd: '/repo' })))
-  await expect
-    .poll(() => received.map(controlMessage).find((message) => message?.id === 'worktree-inspect'))
-    .toMatchObject({ ok: true, result: { type: 'worktree-source-inspection', trackedRevision: revision } })
-  socket.write(encodeFrame(requestMessage('worktree-source-init', { t: 'worktree-source-init', cwd: '/new-repo' })))
-  await expect
-    .poll(() => received.map(controlMessage).find((message) => message?.id === 'worktree-source-init'))
-    .toMatchObject({ ok: true, result: { type: 'worktree-source-inspection', repositoryRoot: '/repo' } })
-  socket.write(encodeFrame(requestMessage('worktree-diff', { t: 'worktree-diff', id: '0123456789abcdef' })))
-  await expect
-    .poll(() => received.map(controlMessage).find((message) => message?.id === 'worktree-diff'))
-    .toMatchObject({ ok: true, result: { type: 'worktree-diff', patch: 'diff' } })
-
-  expect(inspect).toHaveBeenCalledWith('/repo')
-  expect(initialize).toHaveBeenCalledWith('/new-repo')
-  expect(diff).toHaveBeenCalledWith('0123456789abcdef')
-})
-
-test('mapea errores tipados de PTY/runtime/worktree sin perder retryability ni filtrar excepciones', async () => {
+test('mapea errores tipados de la PTY sin perder retryability ni filtrar excepciones', async () => {
   const waitResponse = async (id: string) =>
     await vi.waitFor(() => {
       const response = received.map(controlMessage).find((message) => message?.id === id)
@@ -827,287 +446,16 @@ test('mapea errores tipados de PTY/runtime/worktree sin perder retryability ni f
     ok: false,
     error: { code: 'OVERLOADED', retryable: true },
   })
+
+  create.mockImplementationOnce(() => {
+    throw new Error('sin PTY')
+  })
+  socket.write(encodeFrame(requestMessage('pty-internal-error', createCommand)))
+  expect(await waitResponse('pty-internal-error')).toMatchObject({
+    ok: false,
+    error: { code: 'INTERNAL_ERROR', message: expect.stringContaining('sin PTY'), retryable: false },
+  })
   create.mockRestore()
-
-  const runtimes = vi.spyOn(chats, 'runtimes')
-  const agentCases = [
-    ['UNKNOWN_RUNTIME', false],
-    ['UNSUPPORTED_CAPABILITY', false],
-    ['RUNTIME_UNAVAILABLE', true],
-    ['MANAGED_WORKTREE_REQUIRED', false],
-  ] as const
-  for (const [code, retryable] of agentCases) {
-    runtimes.mockImplementationOnce(() => {
-      throw new AgentHostError(`runtime: ${code}`, code)
-    })
-    const id = `agent-error-${code.toLowerCase()}`
-    socket.write(encodeFrame(requestMessage(id, { t: 'runtime-list' })))
-    expect(await waitResponse(id)).toMatchObject({ ok: false, error: { code, retryable } })
-  }
-  runtimes.mockImplementationOnce(() => {
-    throw 'fallo no Error'
-  })
-  socket.write(encodeFrame(requestMessage('runtime-non-error', { t: 'runtime-list' })))
-  expect(await waitResponse('runtime-non-error')).toMatchObject({
-    ok: false,
-    error: { code: 'INTERNAL_ERROR', message: 'fallo no Error' },
-  })
-  runtimes.mockRestore()
-
-  const createChat = vi.spyOn(chats, 'crear')
-  createChat.mockRejectedValueOnce(new WorktreeError('repo sin HEAD', 'WORKTREE_EMPTY_REPOSITORY'))
-  socket.write(
-    encodeFrame(
-      requestMessage('worktree-managed-error', {
-        t: 'chat-create',
-        cwd: process.cwd(),
-        prompt: '',
-        runtimeId: FAKE_RUNTIME_ID,
-        profile: 'native-compat',
-      }),
-    ),
-  )
-  expect(await waitResponse('worktree-managed-error')).toMatchObject({
-    ok: false,
-    error: { code: 'WORKTREE_EMPTY_REPOSITORY', retryable: false },
-  })
-
-  createChat.mockRejectedValueOnce(new WorktreeError('git falló', 'GIT_FAILED'))
-  socket.write(
-    encodeFrame(
-      requestMessage('worktree-internal-error', {
-        t: 'chat-create',
-        cwd: process.cwd(),
-        prompt: '',
-        runtimeId: FAKE_RUNTIME_ID,
-        profile: 'native-compat',
-      }),
-    ),
-  )
-  expect(await waitResponse('worktree-internal-error')).toMatchObject({
-    ok: false,
-    error: { code: 'INTERNAL_ERROR', retryable: false },
-  })
-  createChat.mockRestore()
-
-  const inspectWorktree = vi.spyOn(chats, 'inspectWorktreeSource')
-  inspectWorktree.mockRejectedValueOnce(
-    new WorktreeError('el directorio no contiene un repositorio Git', 'NOT_A_GIT_REPOSITORY'),
-  )
-  socket.write(
-    encodeFrame(requestMessage('worktree-source-not-repo', { t: 'worktree-source-inspect', cwd: process.cwd() })),
-  )
-  expect(await waitResponse('worktree-source-not-repo')).toMatchObject({
-    ok: false,
-    error: { code: 'NOT_A_GIT_REPOSITORY', retryable: false },
-  })
-  inspectWorktree.mockRejectedValueOnce(
-    new WorktreeError('los cambios variaron durante la inspección', 'WORKTREE_SOURCE_CHANGED'),
-  )
-  socket.write(
-    encodeFrame(requestMessage('worktree-source-stale', { t: 'worktree-source-inspect', cwd: process.cwd() })),
-  )
-  expect(await waitResponse('worktree-source-stale')).toMatchObject({
-    ok: false,
-    error: { code: 'WORKTREE_SOURCE_CHANGED', retryable: true },
-  })
-  inspectWorktree.mockRestore()
-
-  const initializeWorktree = vi.spyOn(chats, 'initializeWorktreeSource')
-  initializeWorktree.mockRejectedValueOnce(
-    new WorktreeError('Git fue inicializado; crea el primer commit', 'WORKTREE_EMPTY_REPOSITORY'),
-  )
-  socket.write(encodeFrame(requestMessage('worktree-source-empty', { t: 'worktree-source-init', cwd: process.cwd() })))
-  expect(await waitResponse('worktree-source-empty')).toMatchObject({
-    ok: false,
-    error: { code: 'WORKTREE_EMPTY_REPOSITORY', retryable: false },
-  })
-  initializeWorktree.mockRestore()
-})
-
-test('tail/history mantienen high-watermark y rechazan eventos efímeros o secuencias incoherentes', async () => {
-  const chat = await chats.crear({
-    cwd: process.cwd(),
-    prompt: '',
-    runtimeId: FAKE_RUNTIME_ID,
-    profile: 'native-compat',
-  })
-  const tail = vi.spyOn(chat, 'transcriptTail').mockResolvedValue({
-    eventos: [{ t: 'texto-final', texto: 'tail durable' }],
-    secuencias: [7],
-    beforeSeq: 7,
-    throughSeq: 7,
-    hasOlder: true,
-  })
-  const history = vi.spyOn(chat, 'transcriptBefore').mockResolvedValue({
-    eventos: [{ t: 'turno-usuario', texto: 'anterior' }],
-    secuencias: [6],
-    beforeSeq: 6,
-    hasOlder: false,
-  })
-
-  socket.write(
-    encodeFrame(
-      requestMessage('tail-ok', {
-        t: 'chat-subscribe',
-        id: chat.id,
-        subscriptionId: 'tail-sub-ok',
-        replay: { kind: 'tail' },
-      }),
-    ),
-  )
-  await expect
-    .poll(() => received.map(controlMessage).find((message) => message?.t === 'chat-tail'))
-    .toMatchObject({ id: chat.id, subscriptionId: 'tail-sub-ok', throughSeq: 7, secuencias: [7], hasOlder: true })
-  await expect
-    .poll(() => received.map(controlMessage).find((message) => message?.id === 'tail-ok'))
-    .toMatchObject({
-      ok: true,
-    })
-
-  socket.write(
-    encodeFrame(requestMessage('history-ok', { t: 'chat-history-before', id: chat.id, beforeSeq: 7, limit: 10 })),
-  )
-  await expect
-    .poll(() => received.map(controlMessage).find((message) => message?.id === 'history-ok'))
-    .toMatchObject({
-      ok: true,
-      result: {
-        type: 'chat-history-page',
-        id: chat.id,
-        beforeSeq: 6,
-        secuencias: [6],
-        eventos: [{ t: 'turno-usuario', texto: 'anterior' }],
-      },
-    })
-
-  tail.mockResolvedValueOnce({
-    eventos: [{ t: 'texto-parcial', delta: 'nunca durable' }] as never,
-    secuencias: [8],
-    beforeSeq: 8,
-    throughSeq: 8,
-    hasOlder: false,
-  })
-  socket.write(
-    encodeFrame(
-      requestMessage('tail-ephemeral', {
-        t: 'chat-subscribe',
-        id: chat.id,
-        subscriptionId: 'tail-sub-ephemeral',
-        replay: { kind: 'tail' },
-      }),
-    ),
-  )
-  await expect
-    .poll(() => received.map(controlMessage).find((message) => message?.id === 'tail-ephemeral'))
-    .toMatchObject({ ok: false, error: { code: 'INTERNAL_ERROR' } })
-
-  tail.mockResolvedValueOnce({
-    eventos: [{ t: 'texto-final', texto: 'desfasado' }],
-    secuencias: [8],
-    beforeSeq: 8,
-    throughSeq: 9,
-    hasOlder: false,
-  })
-  socket.write(
-    encodeFrame(
-      requestMessage('tail-incoherent', {
-        t: 'chat-subscribe',
-        id: chat.id,
-        subscriptionId: 'tail-sub-incoherent',
-        replay: { kind: 'tail' },
-      }),
-    ),
-  )
-  await expect
-    .poll(() => received.map(controlMessage).find((message) => message?.id === 'tail-incoherent'))
-    .toMatchObject({ ok: false, error: { code: 'INTERNAL_ERROR' } })
-
-  tail.mockResolvedValueOnce({
-    eventos: [],
-    secuencias: [],
-    beforeSeq: 1,
-    throughSeq: 1,
-    hasOlder: false,
-  })
-  socket.write(
-    encodeFrame(
-      requestMessage('tail-empty-incoherent', {
-        t: 'chat-subscribe',
-        id: chat.id,
-        subscriptionId: 'tail-sub-empty-incoherent',
-        replay: { kind: 'tail' },
-      }),
-    ),
-  )
-  await expect
-    .poll(() => received.map(controlMessage).find((message) => message?.id === 'tail-empty-incoherent'))
-    .toMatchObject({ ok: false, error: { code: 'INTERNAL_ERROR' } })
-
-  const forward = vi.spyOn(chat, 'transcriptPage').mockResolvedValue({
-    eventos: [],
-    secuencias: [],
-    nextSeq: 0,
-    hasMore: true,
-  })
-  socket.write(
-    encodeFrame(
-      requestMessage('forward-non-monotonic', {
-        t: 'chat-subscribe',
-        id: chat.id,
-        subscriptionId: 'forward-non-monotonic-sub',
-        afterSeq: 0,
-      }),
-    ),
-  )
-  await expect
-    .poll(() => received.map(controlMessage).find((message) => message?.id === 'forward-non-monotonic'))
-    .toMatchObject({ ok: false, error: { code: 'INTERNAL_ERROR' } })
-
-  socket.write(encodeFrame(requestMessage('legacy-open-modern-client', { t: 'chat-abrir', id: chat.id })))
-  await expect
-    .poll(() => received.map(controlMessage).find((message) => message?.id === 'legacy-open-modern-client'))
-    .toMatchObject({ ok: false, error: { code: 'UNSUPPORTED_CAPABILITY' } })
-  forward.mockRestore()
-  history.mockRestore()
-  tail.mockRestore()
-})
-
-test('aprobaciones y preguntas vencidas responden UNKNOWN_RESOURCE sin revivirlas', async () => {
-  const chat = await chats.crear({
-    cwd: process.cwd(),
-    prompt: '',
-    runtimeId: FAKE_RUNTIME_ID,
-    profile: 'native-compat',
-  })
-  socket.write(
-    encodeFrame(
-      requestMessage('stale-approval', {
-        t: 'chat-aprobar',
-        id: chat.id,
-        aprobacionId: '6'.repeat(32),
-        permitir: true,
-        razon: null,
-      }),
-    ),
-  )
-  await expect
-    .poll(() => received.map(controlMessage).find((message) => message?.id === 'stale-approval'))
-    .toMatchObject({ ok: false, error: { code: 'UNKNOWN_RESOURCE' } })
-
-  socket.write(
-    encodeFrame(
-      requestMessage('stale-question', {
-        t: 'chat-responder',
-        id: chat.id,
-        preguntaId: '7'.repeat(32),
-        respuesta: 'respuesta tardía',
-      }),
-    ),
-  )
-  await expect
-    .poll(() => received.map(controlMessage).find((message) => message?.id === 'stale-question'))
-    .toMatchObject({ ok: false, error: { code: 'UNKNOWN_RESOURCE' } })
 })
 
 test('crea el socket de control con permisos 0600', async () => {
@@ -1115,7 +463,7 @@ test('crea el socket de control con permisos 0600', async () => {
 })
 
 test('close es seguro antes de listen y no requiere un Server materializado', async () => {
-  const neverStarted = new IpcServer(manager, chats, { authToken: TEST_TOKEN })
+  const neverStarted = new IpcServer(manager, { authToken: TEST_TOKEN })
   await expect(neverStarted.close()).resolves.toBeUndefined()
   await expect(neverStarted.close()).resolves.toBeUndefined()
 })
@@ -1139,8 +487,7 @@ test('IpcServer rechaza otro attach antes de materializar un segundo snapshot', 
   const dir = await mkdtemp(join(tmpdir(), 'estacion-snapshot-limit-'))
   const localPath = join(dir, 'daemon.sock')
   const localManager = new SessionManager()
-  const localChats = new ChatManager(new ChatStore(join(dir, 'chats')), hostForAdapter(new AdapterFalso()), {})
-  const localServer = new IpcServer(localManager, localChats, {
+  const localServer = new IpcServer(localManager, {
     authToken: TEST_TOKEN,
     maxSnapshotsInFlight: 1,
   })
@@ -1195,7 +542,6 @@ test('IpcServer rechaza otro attach antes de materializar un segundo snapshot', 
   second.peer.destroy()
   await localServer.close()
   localManager.disposeAll()
-  await localChats.disposeAll()
 })
 
 test('detach prioritario cancela un snapshot viejo antes de un reattach', async () => {
@@ -1241,22 +587,21 @@ test('detach invalida un attach anterior todavía bloqueado en la FIFO', async (
   const session = manager.create({ cwd: process.cwd(), command: null, cols: 80, rows: 24 })
   const snapshot = vi.fn(async () => 'SNAPSHOT-AUTORITATIVO')
   session.snapshot = snapshot
-  let releaseProbe!: () => void
-  let markProbeStarted!: () => void
-  const probeStarted = new Promise<void>((resolve) => {
-    markProbeStarted = resolve
+  const lenta = manager.create({ cwd: process.cwd(), command: null, cols: 80, rows: 24 })
+  let soltar!: () => void
+  const abierta = new Promise<void>((resolve) => {
+    soltar = resolve
   })
-  const probeGate = new Promise<void>((resolve) => {
-    releaseProbe = resolve
-  })
-  vi.spyOn(chats, 'probeRuntimes').mockImplementation(async () => {
-    markProbeStarted()
-    await probeGate
-    return []
+  const empezada = new Promise<void>((resolve) => {
+    lenta.snapshot = async () => {
+      resolve()
+      await abierta
+      return ''
+    }
   })
 
-  socket.write(encodeFrame(requestMessage('bloquea-fifo', { t: 'runtime-probe', profile: 'managed-safe' })))
-  await probeStarted
+  socket.write(encodeFrame(requestMessage('bloquea-fifo', { t: 'attach', id: lenta.id, cols: 80, rows: 24 })))
+  await empezada
   socket.write(
     Buffer.concat([
       encodeFrame(requestMessage('attach-pendiente', { t: 'attach', id: session.id, cols: 80, rows: 24 })),
@@ -1264,14 +609,15 @@ test('detach invalida un attach anterior todavía bloqueado en la FIFO', async (
     ]),
   )
   await waitForControl((message) => message.t === 'response' && message.id === 'detach-adelantado')
-  releaseProbe()
+  soltar()
   await waitForControl((message) => message.t === 'response' && message.id === 'attach-pendiente')
   expect(snapshot).not.toHaveBeenCalled()
-  expect(received.map(controlMessage).filter((message) => message?.t === 'attached')).toEqual([])
+  const enganches = () => received.map(controlMessage).filter((message) => message?.id === session.id)
+  expect(enganches()).toEqual([])
 
   socket.write(encodeFrame(requestMessage('attach-posterior', { t: 'attach', id: session.id, cols: 100, rows: 40 })))
   await expect
-    .poll(() => received.map(controlMessage).find((message) => message?.t === 'attached')?.snapshot)
+    .poll(() => enganches().find((message) => message?.t === 'attached')?.snapshot)
     .toBe('SNAPSHOT-AUTORITATIVO')
   expect(snapshot).toHaveBeenCalledTimes(1)
 })
@@ -1381,36 +727,6 @@ test('solo el controller escribe y el lease pasa al observer al hacer detach', a
   successor.destroy()
 })
 
-test('pagina miles de chats con paths largos sin construir frames mayores de 1 MiB', async () => {
-  const listado = Array.from({ length: 2_500 }, (_, index) => chatInfo(index, 1_200))
-  vi.spyOn(chats, 'listar').mockResolvedValue(listado)
-
-  socket.write(encodeControl({ t: 'chat-list' }))
-  await expect
-    .poll(
-      () =>
-        received.some(
-          (frame) =>
-            frame.kind === 'control' &&
-            (frame.message as { t?: string; hasMore?: boolean }).t === 'chats-page' &&
-            (frame.message as { hasMore?: boolean }).hasMore === false,
-        ),
-      { timeout: 10_000 },
-    )
-    .toBe(true)
-
-  const pages = received
-    .filter(
-      (frame): frame is Extract<Frame, { kind: 'control' }> =>
-        frame.kind === 'control' && (frame.message as { t?: string }).t === 'chats-page',
-    )
-    .map((frame) => frame.message as Extract<ServerMessage, { t: 'chats-page' }>)
-  expect(pages.length).toBeGreaterThan(1)
-  expect(pages.flatMap((page) => page.chats).map((chat) => chat.id)).toEqual(listado.map((chat) => chat.id))
-  for (const page of pages) expect(encodeFrame(page).length).toBeLessThanOrEqual(1024 * 1024)
-  expect(received.map(controlMessage).some((message) => message?.code === 'OVERLOADED')).toBe(false)
-})
-
 test('pagina más de 1024 terminales y cada frame permanece bajo 1 MiB', async () => {
   const listado = Array.from({ length: 1_500 }, (_, index) => sessionInfo(index, 1_200))
   vi.spyOn(manager, 'list').mockReturnValue(listado)
@@ -1443,14 +759,6 @@ test('pagina más de 1024 terminales y cada frame permanece bajo 1 MiB', async (
 })
 
 test('falla cerrado si managers devuelven un elemento de lista imposible de paginar', async () => {
-  const oversizedChat = vi.spyOn(chats, 'listar').mockResolvedValue([chatInfo(1, 700_000)])
-  socket.write(encodeControl({ t: 'chat-list' }))
-  await expect
-    .poll(() => received.map(controlMessage).find((message) => message?.t === 'chat-list-error'))
-    .toMatchObject({ code: 'OVERLOADED', retryable: false })
-  oversizedChat.mockRestore()
-
-  received.length = 0
   const oversizedSession = vi.spyOn(manager, 'list').mockReturnValue([sessionInfo(1, 700_000)])
   socket.write(encodeControl({ t: 'list' }))
   await expect
@@ -1460,16 +768,6 @@ test('falla cerrado si managers devuelven un elemento de lista imposible de pagi
 })
 
 test('falla cerrado antes de serializar listas que exceden el máximo total de items', async () => {
-  const tooManyChats = vi
-    .spyOn(chats, 'listar')
-    .mockResolvedValue(Array.from({ length: MAX_CHAT_LIST_TOTAL_ITEMS + 1 }, (_, index) => chatInfo(index, 1)))
-  socket.write(encodeControl({ t: 'chat-list' }))
-  await expect
-    .poll(() => received.map(controlMessage).find((message) => message?.t === 'chat-list-error'))
-    .toMatchObject({ code: 'OVERLOADED', message: expect.stringContaining('excede') })
-  tooManyChats.mockRestore()
-
-  received.length = 0
   const tooManySessions = vi
     .spyOn(manager, 'list')
     .mockReturnValue(Array.from({ length: MAX_SESSION_LIST_TOTAL_ITEMS + 1 }, (_, index) => sessionInfo(index, 1)))
@@ -1481,16 +779,6 @@ test('falla cerrado antes de serializar listas que exceden el máximo total de i
 })
 
 test('falla cerrado cuando el presupuesto agregado de una lista excede 8 MiB', async () => {
-  const oversizedChats = vi
-    .spyOn(chats, 'listar')
-    .mockResolvedValue(Array.from({ length: 3_000 }, (_, index) => chatInfo(index, 2_000)))
-  socket.write(encodeControl({ t: 'chat-list' }))
-  await expect
-    .poll(() => received.map(controlMessage).find((message) => message?.t === 'chat-list-error'))
-    .toMatchObject({ code: 'OVERLOADED', message: expect.stringContaining('bytes') })
-  oversizedChats.mockRestore()
-
-  received.length = 0
   const oversizedSessions = vi
     .spyOn(manager, 'list')
     .mockReturnValue(Array.from({ length: 3_000 }, (_, index) => sessionInfo(index, 2_000)))
@@ -1515,23 +803,6 @@ test('un cliente legacy recibe error explícito si una lista requiere paginació
   )
   await expect.poll(() => frames.map(controlMessage).some((message) => message?.t === 'initialized')).toBe(true)
 
-  const impossibleChat = vi.spyOn(chats, 'listar').mockResolvedValue([chatInfo(1, 700_000)])
-  legacy.write(encodeFrame(requestMessage('legacy-impossible-chat', { t: 'chat-list' })))
-  await expect
-    .poll(() => frames.map(controlMessage).find((message) => message?.t === 'protocol-error'))
-    .toMatchObject({ code: 'OVERLOADED', retryable: false })
-  impossibleChat.mockRestore()
-
-  frames.length = 0
-  const chatList = Array.from({ length: 300 }, (_, index) => chatInfo(index, 4_000))
-  const listChats = vi.spyOn(chats, 'listar').mockResolvedValue(chatList)
-  legacy.write(encodeFrame(requestMessage('legacy-chat-list', { t: 'chat-list' })))
-  await expect
-    .poll(() => frames.map(controlMessage).find((message) => message?.t === 'protocol-error'))
-    .toMatchObject({ code: 'OVERLOADED', retryable: false })
-  listChats.mockRestore()
-
-  frames.length = 0
   const impossibleSession = vi.spyOn(manager, 'list').mockReturnValue([sessionInfo(1, 700_000)])
   legacy.write(encodeFrame(requestMessage('legacy-impossible-session', { t: 'list' })))
   await expect
@@ -1891,7 +1162,7 @@ test('attach en plena avalancha no pierde ni un byte entre snapshot y stream', a
         }
         return 'completo'
       },
-      { timeout: 10_000 },
+      { timeout: 30_000 },
     )
     .toBe('completo')
 
@@ -1906,7 +1177,7 @@ test('attach en plena avalancha no pierde ni un byte entre snapshot y stream', a
     if (attached.snapshot.includes(linea) && stream.includes(linea)) enAmbos.push(linea)
   }
   expect(enAmbos).toEqual([])
-})
+}, 40_000)
 
 test('rename actualiza el nombre y llega en el broadcast', async () => {
   socket.write(encodeControl({ t: 'create', cwd: process.cwd(), command: null, cols: 80, rows: 24 }))
@@ -2039,8 +1310,7 @@ test('destruye un peer pre-auth que deja una cabecera incompleta hasta el deadli
   const dir = await mkdtemp(join(tmpdir(), 'estacion-initialize-timeout-'))
   const localPath = join(dir, 'daemon.sock')
   const localManager = new SessionManager()
-  const localChats = new ChatManager(new ChatStore(join(dir, 'chats')), hostForAdapter(new AdapterFalso()), {})
-  const localServer = new IpcServer(localManager, localChats, {
+  const localServer = new IpcServer(localManager, {
     authToken: TEST_TOKEN,
     initializeTimeoutMs: 20,
     clientDrainTimeoutMs: 20,
@@ -2062,7 +1332,6 @@ test('destruye un peer pre-auth que deja una cabecera incompleta hasta el deadli
     idlePeer.destroy()
     await localServer.close()
     localManager.disposeAll()
-    await localChats.disposeAll()
   }
 })
 
@@ -2157,12 +1426,6 @@ test('Client no escribe ni ejecuta closures después de que el socket fue destru
   expect(client.enqueueData(1, dataTask)).toBe(false)
   await client.serializeTransfer(task)
   client.queueLatestTransfer(task)
-
-  const pending = client.registerChatSubscription('aaaaaaaaaaaaaaaa', 'sub-desconectada')
-  expect(client.beginChatSubscription('aaaaaaaaaaaaaaaa', 'sub-desconectada', pending)).toBeUndefined()
-  expect(client.beginLegacyChatSubscription('aaaaaaaaaaaaaaaa')).toBeUndefined()
-  client.deliverChatEvent('aaaaaaaaaaaaaaaa', 1, { t: 'texto-final', texto: 'ignorado' })
-  client.deliverChatDelta('aaaaaaaaaaaaaaaa', { t: 'texto-parcial', delta: 'ignorado' })
   expect(task).not.toHaveBeenCalled()
   expect(dataTask).not.toHaveBeenCalled()
   expect(disconnectedSocket.writes).toEqual([])
@@ -2199,66 +1462,6 @@ test('Client coalesce broadcasts conservando solo el estado más reciente aun tr
   release()
   await vi.waitFor(() => expect(order).toContain('más-reciente'))
   expect(order).toEqual(['primero-inicio', 'primero-fin', 'más-reciente'])
-})
-
-test('Client entrega deltas solo tras replay y cancela intentos de suscripción por alcance exacto', async () => {
-  const testSocket = new ClientTestSocket()
-  const client = new Client(testSocket as never, 8 * 1024 * 1024)
-  client.setCapabilities(['ephemeral-chat-deltas'])
-  const first = client.registerChatSubscription('aaaaaaaaaaaaaaaa', 'sub-a')
-  const unrelated = client.registerChatSubscription('bbbbbbbbbbbbbbbb', 'sub-b')
-  expect(client.cancelPendingChatSubscriptions('aaaaaaaaaaaaaaaa', 'otro-id')).toBe(false)
-  expect(client.cancelPendingChatSubscriptions('aaaaaaaaaaaaaaaa', 'sub-a')).toBe(true)
-  expect(client.beginChatSubscription('aaaaaaaaaaaaaaaa', 'sub-a', first)).toBeUndefined()
-
-  const subscription = client.beginChatSubscription('bbbbbbbbbbbbbbbb', 'sub-b', unrelated)!
-  client.deliverChatDelta('bbbbbbbbbbbbbbbb', { t: 'texto-parcial', delta: 'durante replay' })
-  expect(testSocket.writes).toEqual([])
-  await client.finishChatReplay(subscription, 0)
-  client.deliverChatDelta('aaaaaaaaaaaaaaaa', { t: 'pensamiento', texto: 'chat ajeno' })
-  client.deliverChatDelta('bbbbbbbbbbbbbbbb', { t: 'texto-parcial', delta: 'live' })
-  expect(decodeSocketWrites(testSocket).map(controlMessage)).toEqual([
-    expect.objectContaining({ t: 'chat-delta', id: 'bbbbbbbbbbbbbbbb', subscriptionId: 'sub-b' }),
-  ])
-  expect(client.unsubscribeChat('bbbbbbbbbbbbbbbb', 'otra-sub')).toBe(false)
-  expect(client.unsubscribeChat('bbbbbbbbbbbbbbbb', 'sub-b')).toBe(true)
-  client.finishPendingChatSubscription(first)
-  client.finishPendingChatSubscription(unrelated)
-})
-
-test('Client deduplica el tail contra el cursor y reemplaza eventos repetidos antes del replay', async () => {
-  const testSocket = new ClientTestSocket()
-  const client = new Client(testSocket as never, 8 * 1024 * 1024)
-  client.setCapabilities(['ephemeral-chat-deltas'])
-  const pending = client.registerChatSubscription('cccccccccccccccc', 'sub-c')
-  const subscription = client.beginChatSubscription('cccccccccccccccc', 'sub-c', pending)!
-  client.deliverChatEvent('chat-equivocado', 1, { t: 'texto-final', texto: 'ignorar' })
-  client.deliverChatEvent('cccccccccccccccc', 1, { t: 'texto-final', texto: 'viejo' })
-  client.deliverChatEvent('cccccccccccccccc', 1, { t: 'texto-final', texto: 'reemplazado' })
-  client.deliverChatEvent('cccccccccccccccc', 2, { t: 'texto-final', texto: 'nuevo' })
-  await client.finishChatReplay(subscription, 1)
-
-  const events = decodeSocketWrites(testSocket)
-    .map(controlMessage)
-    .filter((message) => message?.t === 'chat-event')
-  expect(events).toEqual([expect.objectContaining({ seq: 2, evento: { t: 'texto-final', texto: 'nuevo' } })])
-
-  const legacy = client.beginLegacyChatSubscription('dddddddddddddddd')!
-  expect(client.beginLegacyChatSubscription('dddddddddddddddd')).toBe(legacy)
-  client.deliverChatEvent('dddddddddddddddd', 3, { t: 'texto-final', texto: 'legacy replay' })
-  await client.finishChatReplay(legacy, 0)
-  client.deliverChatDelta('dddddddddddddddd', { t: 'pensamiento', texto: 'delta legacy' })
-  client.deliverChatEvent('dddddddddddddddd', 4, { t: 'texto-final', texto: 'legacy live' })
-  expect(
-    decodeSocketWrites(testSocket)
-      .map(controlMessage)
-      .find((message) => message?.t === 'chat-delta'),
-  ).not.toHaveProperty('subscriptionId')
-  expect(decodeSocketWrites(testSocket).map(controlMessage).at(-1)).toMatchObject({
-    t: 'chat-event',
-    id: 'dddddddddddddddd',
-    seq: 4,
-  })
 })
 
 test('Client sobrecarga al fallar una closure en cada FIFO y libera listeners al cerrar durante drain', async () => {
@@ -2339,65 +1542,6 @@ test('un peer que no drena un snapshot PTY se desconecta con timeout', async () 
   expect(socketLento.listenerCount('drain')).toBe(0)
   expect(socketLento.listenerCount('close')).toBe(0)
   expect(socketLento.listenerCount('error')).toBe(0)
-})
-
-test('el tail live de un replay respeta drain antes de salir del modo replay', async () => {
-  class SocketConDrain extends EventEmitter {
-    destroyed = false
-    writableLength = 0
-    writes = 0
-    write(): boolean {
-      this.writes++
-      return this.writes > 1
-    }
-    pause(): this {
-      return this
-    }
-    end(): this {
-      return this
-    }
-    destroy(): this {
-      this.destroyed = true
-      this.emit('close')
-      return this
-    }
-  }
-  const drainingSocket = new SocketConDrain()
-  const bounded = new Client(drainingSocket as never, 8 * 1024 * 1024, 1_000)
-  const pending = bounded.registerChatSubscription('0123456789abcdef', 'flow-controlled-tail')
-  const subscription = bounded.beginChatSubscription('0123456789abcdef', 'flow-controlled-tail', pending)!
-  bounded.deliverChatEvent('0123456789abcdef', 1, { t: 'texto-final', texto: 'pendiente' })
-
-  let finished = false
-  const finishing = bounded.finishChatReplay(subscription, 0).then(() => {
-    finished = true
-  })
-  await Promise.resolve()
-  expect(finished).toBe(false)
-  drainingSocket.emit('drain')
-  await finishing
-  expect(finished).toBe(true)
-
-  bounded.deliverChatEvent('0123456789abcdef', 2, { t: 'texto-final', texto: 'live' })
-  expect(drainingSocket.writes).toBe(2)
-})
-
-test('unsubscribe cancela un replay que estaba esperando drain sin entregar eventos posteriores', async () => {
-  const drainingSocket = new ClientTestSocket()
-  drainingSocket.writeResult = false
-  const client = new Client(drainingSocket as never, 8 * 1024 * 1024, 1_000)
-  const pending = client.registerChatSubscription('eeeeeeeeeeeeeeee', 'cancel-during-drain')
-  const subscription = client.beginChatSubscription('eeeeeeeeeeeeeeee', 'cancel-during-drain', pending)!
-  client.deliverChatEvent('eeeeeeeeeeeeeeee', 1, { t: 'texto-final', texto: 'en vuelo' })
-  client.deliverChatEvent('eeeeeeeeeeeeeeee', 2, { t: 'texto-final', texto: 'no entregar' })
-
-  const replay = client.finishChatReplay(subscription, 0)
-  await Promise.resolve()
-  expect(client.unsubscribeChat('eeeeeeeeeeeeeeee', 'cancel-during-drain')).toBe(true)
-  drainingSocket.writeResult = true
-  drainingSocket.emit('drain')
-  await replay
-  expect(drainingSocket.writes).toHaveLength(1)
 })
 
 test('acota por count los requests sin ocultar controles detrás de una operación lenta', async () => {
@@ -2513,7 +1657,7 @@ test('serializa frames PTY y reanuda el socket solo al drenar su FIFO', async ()
   expect(orden).toEqual(['pty-inicio', 'pty-fin', 'pty-final'])
 })
 
-test('el carril prioritario ejecuta kill/stop/deny delante de un request largo', async () => {
+test('el carril prioritario ejecuta un kill delante de un request largo', async () => {
   class SocketEntrante extends EventEmitter {
     destroyed = false
     writableLength = 0
@@ -2592,8 +1736,7 @@ test('el servidor aplica el presupuesto binario por conexión', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'estacion-inbound-budget-'))
   const localPath = join(dir, 'daemon.sock')
   const localManager = new SessionManager()
-  const localChats = new ChatManager(new ChatStore(join(dir, 'chats')), hostForAdapter(new AdapterFalso()), {})
-  const localServer = new IpcServer(localManager, localChats, {
+  const localServer = new IpcServer(localManager, {
     authToken: TEST_TOKEN,
     maxPendingDataBytes: 32,
   })
@@ -2618,7 +1761,6 @@ test('el servidor aplica el presupuesto binario por conexión', async () => {
   peer.destroy()
   await localServer.close()
   localManager.disposeAll()
-  await localChats.disposeAll()
 })
 
 /** El segundo que da `expect.poll` no alcanza para abrir un shell o leer miles de tramas con el Mac cargado. */
@@ -2660,8 +1802,7 @@ test('el límite de PTYs vivas responde OVERLOADED tipado y retryable', async ()
   const dir = await mkdtemp(join(tmpdir(), 'estacion-live-capacity-'))
   const localPath = join(dir, 'daemon.sock')
   const localManager = new SessionManager({}, 2, 1)
-  const localChats = new ChatManager(new ChatStore(join(dir, 'chats')), hostForAdapter(new AdapterFalso()), {})
-  const localServer = new IpcServer(localManager, localChats, { authToken: TEST_TOKEN })
+  const localServer = new IpcServer(localManager, { authToken: TEST_TOKEN })
   await localServer.listen(localPath)
   const peer = connect(localPath)
   const frames: Frame[] = []
@@ -2685,233 +1826,42 @@ test('el límite de PTYs vivas responde OVERLOADED tipado y retryable', async ()
   peer.destroy()
   await localServer.close()
   localManager.disposeAll()
-  await localChats.disposeAll()
 })
 
-test('kill adelanta un chat-create lento en la misma conexión', async () => {
+test('kill adelanta un attach lento en la misma conexión', async () => {
   const terminal = manager.create({ cwd: process.cwd(), command: null, cols: 80, rows: 24 })
-  const crearOriginal = chats.crear.bind(chats)
-  let started!: () => void
-  const didStart = new Promise<void>((resolve) => {
-    started = resolve
+  const lenta = manager.create({ cwd: process.cwd(), command: null, cols: 80, rows: 24 })
+  let soltar!: () => void
+  const abierta = new Promise<void>((resolve) => {
+    soltar = resolve
   })
-  let release!: () => void
-  const gate = new Promise<void>((resolve) => {
-    release = resolve
+  const empezada = new Promise<void>((resolve) => {
+    lenta.snapshot = async () => {
+      resolve()
+      await abierta
+      return ''
+    }
   })
-  vi.spyOn(chats, 'crear').mockImplementation(async (options) => {
-    started()
-    await gate
-    return await crearOriginal(options)
-  })
+  const respuesta = (id: string) =>
+    received.map(controlMessage).find((message) => message?.t === 'response' && message.id === id)
 
-  socket.write(
-    encodeFrame(
-      requestMessage('slow-create', {
-        t: 'chat-create',
-        cwd: process.cwd(),
-        prompt: '',
-        runtimeId: FAKE_RUNTIME_ID,
-        profile: 'native-compat',
-      }),
-    ),
-  )
-  await didStart
+  socket.write(encodeFrame(requestMessage('attach-lento', { t: 'attach', id: lenta.id, cols: 80, rows: 24 })))
+  await empezada
   socket.write(encodeFrame(requestMessage('priority-kill', { t: 'kill', id: terminal.id })))
 
-  await expect.poll(() => manager.get(terminal.id)).toBeUndefined()
-  await expect
-    .poll(() =>
-      received.map(controlMessage).find((message) => message?.t === 'response' && message.id === 'priority-kill'),
-    )
-    .toMatchObject({ ok: true })
-  expect(received.map(controlMessage).find((message) => message?.id === 'slow-create')).toBeUndefined()
+  await expect.poll(() => respuesta('priority-kill')).toMatchObject({ ok: true })
+  expect(manager.get(terminal.id)).toBeUndefined()
+  expect(respuesta('attach-lento')).toBeUndefined()
 
-  release()
-  await expect
-    .poll(() =>
-      received.map(controlMessage).find((message) => message?.t === 'response' && message.id === 'slow-create'),
-    )
-    .toMatchObject({ ok: true })
-})
-
-test('unsubscribe prioritario cancela un subscribe en FIFO detrás de una operación lenta', async () => {
-  const chat = await chats.crear({
-    cwd: process.cwd(),
-    prompt: '',
-    runtimeId: FAKE_RUNTIME_ID,
-    profile: 'native-compat',
-  })
-  const crearOriginal = chats.crear.bind(chats)
-  let started!: () => void
-  const didStart = new Promise<void>((resolve) => {
-    started = resolve
-  })
-  let release!: () => void
-  const gate = new Promise<void>((resolve) => {
-    release = resolve
-  })
-  const crear = vi.spyOn(chats, 'crear').mockImplementation(async (options) => {
-    started()
-    await gate
-    return await crearOriginal(options)
-  })
-  const subscriptionId = 'race-subscription-1'
-
-  socket.write(
-    encodeFrame(
-      requestMessage('slow-create-before-subscribe', {
-        t: 'chat-create',
-        cwd: process.cwd(),
-        prompt: '',
-        runtimeId: FAKE_RUNTIME_ID,
-        profile: 'native-compat',
-      }),
-    ),
-  )
-  await didStart
-  socket.write(
-    encodeFrame(
-      requestMessage('blocked-subscribe', {
-        t: 'chat-subscribe',
-        id: chat.id,
-        subscriptionId,
-        afterSeq: 0,
-      }),
-    ),
-  )
-  socket.write(encodeFrame(requestMessage('early-unsubscribe', { t: 'chat-unsubscribe', id: chat.id, subscriptionId })))
-  await expect
-    .poll(() =>
-      received.map(controlMessage).find((message) => message?.t === 'response' && message.id === 'early-unsubscribe'),
-    )
-    .toMatchObject({ ok: true })
-
-  release()
-  await expect
-    .poll(() =>
-      received
-        .map(controlMessage)
-        .find((message) => message?.t === 'response' && message.id === 'slow-create-before-subscribe'),
-    )
-    .toMatchObject({ ok: true })
-  await expect
-    .poll(() =>
-      received.map(controlMessage).find((message) => message?.t === 'response' && message.id === 'blocked-subscribe'),
-    )
-    .toMatchObject({ ok: true })
-  crear.mockRestore()
-  received.length = 0
-
-  await chat.enviar('evento que no debe revivir la suscripción')
-  await new Promise((resolve) => setTimeout(resolve, 50))
-  expect(
-    received
-      .map(controlMessage)
-      .filter((message) => message?.t === 'chat-event' && message.subscriptionId === subscriptionId),
-  ).toEqual([])
-})
-
-test('borrar otro chat no cancela una suscripción pendiente de esta ventana', async () => {
-  const [deleted, selected] = await Promise.all([
-    chats.crear({ cwd: process.cwd(), prompt: '', runtimeId: FAKE_RUNTIME_ID, profile: 'native-compat' }),
-    chats.crear({ cwd: process.cwd(), prompt: '', runtimeId: FAKE_RUNTIME_ID, profile: 'native-compat' }),
-  ])
-  const obtenerOriginal = chats.obtener.bind(chats)
-  let started!: () => void
-  const didStart = new Promise<void>((resolve) => {
-    started = resolve
-  })
-  let release!: () => void
-  const gate = new Promise<void>((resolve) => {
-    release = resolve
-  })
-  const obtener = vi.spyOn(chats, 'obtener').mockImplementation(async (id) => {
-    if (id === selected.id) {
-      started()
-      await gate
-    }
-    return await obtenerOriginal(id)
-  })
-  const subscriptionId = 'unrelated-delete-subscription'
-  socket.write(
-    encodeFrame(
-      requestMessage('pending-selected', {
-        t: 'chat-subscribe',
-        id: selected.id,
-        subscriptionId,
-        afterSeq: 0,
-      }),
-    ),
-  )
-  await didStart
-  socket.write(encodeFrame(requestMessage('delete-other', { t: 'chat-borrar', id: deleted.id })))
-  await expect
-    .poll(() => received.map(controlMessage).find((message) => message?.id === 'delete-other'))
-    .toMatchObject({ ok: true })
-
-  release()
-  await expect
-    .poll(() => received.map(controlMessage).find((message) => message?.id === 'pending-selected'))
-    .toMatchObject({ ok: true })
-  obtener.mockRestore()
-  received.length = 0
-  await selected.enviar('sigue visible')
-  await expect
-    .poll(() =>
-      received
-        .map(controlMessage)
-        .find((message) => message?.t === 'chat-event' && message.subscriptionId === subscriptionId),
-    )
-    .toMatchObject({ id: selected.id })
-})
-
-test('un borrado fallido conserva la suscripción activa', async () => {
-  const chat = await chats.crear({
-    cwd: process.cwd(),
-    prompt: '',
-    runtimeId: FAKE_RUNTIME_ID,
-    profile: 'native-compat',
-  })
-  const subscriptionId = 'delete-failure-subscription'
-  socket.write(
-    encodeFrame(
-      requestMessage('subscribe-before-failed-delete', {
-        t: 'chat-subscribe',
-        id: chat.id,
-        subscriptionId,
-        afterSeq: 0,
-      }),
-    ),
-  )
-  await expect
-    .poll(() => received.map(controlMessage).find((message) => message?.id === 'subscribe-before-failed-delete'))
-    .toMatchObject({ ok: true })
-
-  const borrar = vi.spyOn(chats, 'borrar').mockRejectedValueOnce(new Error('fallo durable inyectado'))
-  socket.write(encodeFrame(requestMessage('failed-delete', { t: 'chat-borrar', id: chat.id })))
-  await expect
-    .poll(() => received.map(controlMessage).find((message) => message?.id === 'failed-delete'))
-    .toMatchObject({ ok: false })
-  borrar.mockRestore()
-
-  received.length = 0
-  await chat.enviar('el chat sigue vivo')
-  await expect
-    .poll(() =>
-      received
-        .map(controlMessage)
-        .find((message) => message?.t === 'chat-event' && message.subscriptionId === subscriptionId),
-    )
-    .toMatchObject({ id: chat.id })
+  soltar()
+  await expect.poll(() => respuesta('attach-lento')).toMatchObject({ ok: true })
 })
 
 test('desconecta y libera un cliente real pausado cuya cola no admite una notificación', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'estacion-slow-client-'))
   const localManager = new SessionManager()
-  const localChats = new ChatManager(new ChatStore(join(dir, 'chats')), hostForAdapter(new AdapterFalso()), {})
-  const localServer = new IpcServer(localManager, localChats, {
-    // La negociación 3.6 cabe, pero un ChatInfo con binding de runtime no.
+  const localServer = new IpcServer(localManager, {
+    // La negociación cabe, pero la lista con esta terminal no.
     maxClientQueueBytes: 512,
     clientDrainTimeoutMs: 20,
     authToken: TEST_TOKEN,
@@ -2926,23 +1876,12 @@ test('desconecta y libera un cliente real pausado cuya cola no admite una notifi
   slow.write(encodeFrame(initializeMessage('slow-init', TEST_TOKEN)))
   await expect.poll(() => frames.some((frame) => controlMessage(frame)?.t === 'initialized')).toBe(true)
   slow.pause()
-  slow.write(
-    encodeFrame(
-      requestMessage('slow-chat', {
-        t: 'chat-create',
-        cwd: `/${'ruta-larga-'.repeat(64)}`,
-        prompt: '',
-        runtimeId: FAKE_RUNTIME_ID,
-        profile: 'native-compat',
-      }),
-    ),
-  )
+  localManager.create({ cwd: process.cwd(), command: null, cols: 80, rows: 24 }).rename('largo-'.repeat(200))
   await expect.poll(() => localServer.hasClients()).toBe(false)
 
   slow.destroy()
   await localServer.close()
   localManager.disposeAll()
-  await localChats.disposeAll()
 })
 
 interface MensajeAtencion {
@@ -3104,4 +2043,49 @@ test('create con encabezado se lo pasa a la terminal', async () => {
   socket.write(encodeFrame(requestMessage('encabezado', { t: 'create', ...pedido })))
   await expect(waitForControl((m) => m.t === 'response' && m.id === 'encabezado')).resolves.toMatchObject({ ok: true })
   expect(crear).toHaveBeenCalledWith(expect.objectContaining(pedido))
+})
+
+test('un cliente 3.13, con el chat que hubo, conecta y recibe una lista de chats vacía', async () => {
+  const cliente = connect(path)
+  const frames: Frame[] = []
+  const decoder = new FrameDecoder()
+  cliente.on('data', (chunk) => frames.push(...decoder.push(chunk)))
+  await new Promise<void>((resolve) => cliente.once('connect', resolve))
+  const inicio = initializeMessage('init-313', TEST_TOKEN)
+  cliente.write(
+    encodeFrame({
+      ...inicio,
+      protocol: { major: 3, minor: 13 },
+      capabilities: [...inicio.capabilities, 'sequenced-chat-replay', 'chat-subscriptions', 'agent-runtimes'],
+    }),
+  )
+  try {
+    await expect
+      .poll(() => frames.map(controlMessage).find((message) => message?.t === 'initialized'))
+      .toMatchObject({
+        protocol: { major: 3, minor: 13 },
+        // Sin `sequenced-chat-replay` corta la conexión; con las demás pediría un chat que ya no hay.
+        capabilities: expect.arrayContaining(['sequenced-chat-replay', 'authoritative-ui-commands']),
+      })
+    expect(JSON.stringify(frames)).not.toMatch(/chat-subscriptions|agent-runtimes/)
+    cliente.write(encodeFrame(requestMessage('chats-313', { t: 'chat-list' })))
+    await expect
+      .poll(() => frames.map(controlMessage).find((message) => message?.t === 'chats'))
+      .toEqual({ t: 'chats', chats: [] })
+  } finally {
+    cliente.destroy()
+  }
+})
+
+test('a un cliente 3.14 no se le negocia nada del chat, aunque lo ofrezca', async () => {
+  const cliente = connect(path)
+  const frames: Frame[] = []
+  const decoder = new FrameDecoder()
+  cliente.on('data', (chunk) => frames.push(...decoder.push(chunk)))
+  await new Promise<void>((resolve) => cliente.once('connect', resolve))
+  const inicio = initializeMessage('init-314', TEST_TOKEN)
+  cliente.write(encodeFrame({ ...inicio, capabilities: [...inicio.capabilities, 'sequenced-chat-replay'] }))
+  await expect.poll(() => frames.map(controlMessage).some((message) => message?.t === 'initialized')).toBe(true)
+  expect(JSON.stringify(frames)).not.toContain('chat')
+  cliente.destroy()
 })

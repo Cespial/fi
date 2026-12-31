@@ -1,4 +1,9 @@
-import { AGENTES_POR_DEFECTO, type AgenteConfig, type ProyectoConfig } from '@estacion/protocol/proyectos'
+import {
+  AGENTES_POR_DEFECTO,
+  expandirCarpeta,
+  type AgenteConfig,
+  type ProyectoConfig,
+} from '@estacion/protocol/proyectos'
 import { DICTADO_POR_DEFECTO, type DictadoConfig } from './dictado.js'
 
 // Las reglas viven en el protocolo porque `fi-bucle` lee el mismo archivo.
@@ -30,13 +35,13 @@ export interface Config {
   tema: Tema
   /** Los colores que pidan los programas. Por defecto, la terminal también es en blanco y negro. */
   color: boolean
-  /** Recupera la vista de chat propia, oculta por defecto. */
-  chatPropio: boolean
   agentes: AgenteConfig[]
   proyectos: ProyectoConfig[]
   /** Encargo con el que se abre un agente desde ⌘P; `null` = sin informe. */
   arranque: string | null
   dictado: DictadoConfig
+  /** Carpeta donde otras apps dejan encargos, como se escribió; `null` = apagado. */
+  encargos: string | null
   /** Lo que se descartó al leer el archivo. Los genera main; no se leen del archivo. */
   avisos: string[]
 }
@@ -64,11 +69,11 @@ export const CONFIG_POR_DEFECTO: Config = {
   copiarAlSeleccionar: true,
   tema: 'oscuro',
   color: false,
-  chatPropio: false,
   agentes: AGENTES_POR_DEFECTO,
   proyectos: [],
   arranque: null,
   dictado: DICTADO_POR_DEFECTO,
+  encargos: null,
   avisos: [],
 }
 
@@ -79,4 +84,14 @@ export function acotarFuente(tamano: number): number {
 
 export function esTema(valor: unknown): valor is Tema {
   return valor === 'oscuro' || valor === 'claro'
+}
+
+/** El encargo con el que se abren los agentes de un proyecto; `null` = ninguno. */
+export function textoDeArranque(global: string | null, proyecto: ProyectoConfig, home: string): string | null {
+  if (proyecto.arranque === false) return null
+  const partes = [global, proyecto.arranque].filter((parte) => typeof parte === 'string')
+  if (partes.length === 0) return null
+  const valores = { proyecto: proyecto.id, carpeta: expandirCarpeta(proyecto.carpeta, home) }
+  // De una pasada: lo sustituido no se vuelve a leer.
+  return partes.join('\n\n').replace(/\{(proyecto|carpeta)\}/g, (_, cual: keyof typeof valores) => valores[cual])
 }

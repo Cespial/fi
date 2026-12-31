@@ -1,6 +1,10 @@
 # ADR-0003: seguridad y perfiles de ejecución
 
-Estado: aceptado.
+Estado: retirada en parte.
+
+> **Retirada el 30-dic-2026.** fi ya no tiene chat propio: los agentes corren con su CLI en una terminal, con sus
+> permisos. `managed-safe`, `native-compat`, el helper de Claude y sus canarios salieron del
+> producto. Sigue vigente el último párrafo: renderer, bridge, socket y archivos privados.
 
 Estado de implementación: `managed-safe` permanece bloqueado para un runtime
 hasta que su descriptor certifique tanto aprobación por invocación como

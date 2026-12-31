@@ -5,7 +5,7 @@ interface Props {
   titulo: string
   pregunta: ReactNode
   /** Lo que hay que saber antes de aceptar. */
-  detalle?: string
+  detalle?: ReactNode
   /** El verbo de la pista, y el nombre completo de la acción. */
   verbo: string
   confirmar: string

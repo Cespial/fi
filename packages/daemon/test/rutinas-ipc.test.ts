@@ -9,7 +9,6 @@ import {
   type ClientCommand,
 } from '@estacion/protocol'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import { ChatManager } from '../src/chat-manager.js'
 import { IpcServer } from '../src/ipc-server.js'
 import { Rutinas } from '../src/rutinas/rutinas.js'
 import { SessionManager } from '../src/session-manager.js'
@@ -84,11 +83,7 @@ beforeEach(async () => {
     correr: async () => ({ resultado: 'atencion', frase: 'Mira.', registro: '/x' }),
   })
   manager = new SessionManager({})
-  const chats = {
-    onChange: () => () => {},
-    listar: async () => [],
-  } as unknown as ChatManager
-  server = new IpcServer(manager, chats, { authToken: TOKEN }, rutinas)
+  server = new IpcServer(manager, { authToken: TOKEN }, rutinas)
   await server.listen(join(raiz, 'd.sock'))
 })
 afterEach(async () => {
@@ -123,6 +118,24 @@ test('un rechazo dice por qué', async () => {
     ok: false,
     error: { code: 'UNKNOWN_RESOURCE', message: 'su definición cambió; revísala y confírmala otra vez' },
   })
+})
+
+test('la mesa se negocia desde 3.16 y responde por el resultado, sin avisar de un error', async () => {
+  const id = '0'.repeat(16)
+  const nuevo = await cliente()
+  expect(nuevo.capabilities).toContain('desk')
+  expect(await nuevo.pedir({ t: 'peek', id })).toMatchObject({
+    ok: true,
+    result: { type: 'peek', lineas: [], responde: false },
+  })
+  const responder = { t: 'reply', id, seq: 0, texto: 'hola' } as const
+  expect(await nuevo.pedir(responder)).toMatchObject({ ok: true, result: { type: 'reply', rechazo: 'aqui-no' } })
+
+  const viejo = await cliente(15)
+  expect(viejo.capabilities).not.toContain('desk')
+  for (const comando of [responder, { t: 'peek', id }] as const) {
+    expect(await viejo.pedir(comando)).toMatchObject({ ok: false, error: { code: 'UNSUPPORTED_CAPABILITY' } })
+  }
 })
 
 test('un cliente 3.12 negocia sin rutinas: no recibe nada y sus órdenes se rechazan', async () => {

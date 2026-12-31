@@ -21,8 +21,8 @@ const RETIRADAS = [
   '--radio-1',
   '--sombra-1',
 ] as const
-// La pone App.tsx en línea sobre `.layout`: no es un token.
-const DE_TSX = ['--ancho-sidebar']
+// Las ponen en línea App.tsx, sobre `.layout`, y Mesa.tsx y PaletaComandos.tsx, sobre su lista: no son tokens.
+const DE_TSX = ['--ancho-sidebar', '--ancho-titulo', '--ancho-detalle', '--ancho-estado']
 
 const COLOR =
   /#[0-9a-f]{3,8}\b|\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\(|\b(?:white|black|red|green|blue|gr[ae]y|orange|yellow|purple)\b/i
@@ -72,10 +72,9 @@ describe('valoresAMano', () => {
 describe('hojas de estilo', () => {
   const tokens = leerTokens()
 
-  it('están las siete hojas del reparto', () => {
+  it('están las seis hojas del reparto', () => {
     expect(HOJAS.map(({ archivo }) => archivo).sort()).toEqual([
       'base.css',
-      'chat.css',
       'estado.css',
       'paneles.css',
       'sidebar.css',

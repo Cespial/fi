@@ -170,9 +170,6 @@ async function startDaemon(version) {
   const temporaryRoot = await realpath(process.env.ESTACION_BENCH_TMPDIR ?? '/tmp')
   const temporaryHome = await realpath(await mkdtemp(join(temporaryRoot, 'estacion-bench-')))
   const userData = join(temporaryHome, 'user-data')
-  const claudeSource = join(temporaryHome, 'claude-source')
-  const codexSource = join(temporaryHome, 'codex-source')
-  await Promise.all([mkdir(claudeSource, { recursive: true }), mkdir(codexSource, { recursive: true })])
   const socketPath = join(userData, `daemon-v${version.major}.sock`)
   if (Buffer.byteLength(socketPath) > 100) {
     await rm(temporaryHome, { recursive: true, force: true })
@@ -187,9 +184,6 @@ async function startDaemon(version) {
     TMPDIR: process.env.TMPDIR,
     LANG: 'C',
     ESTACION_USER_DATA_DIR: userData,
-    CLAUDE_CONFIG_DIR: claudeSource,
-    CODEX_HOME: codexSource,
-    ESTACION_CODEX_EXECUTABLE: '/usr/bin/false',
   }
   const startedAt = process.hrtime.bigint()
   const child = spawn(process.execPath, [daemonEntry], { env: environment, stdio: ['ignore', 'pipe', 'pipe'] })

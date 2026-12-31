@@ -14,8 +14,6 @@ import './estilos/estado.css'
 import './estilos/terminal.css'
 import './estilos/paneles.css'
 import './estilos/superposiciones.css'
-// Después de superposiciones: el borrador combina `.chat-transcript` y `.estado-vacio`.
-import './estilos/chat.css'
 import { App } from './App.js'
 
 const raiz = createRoot(document.getElementById('root')!)

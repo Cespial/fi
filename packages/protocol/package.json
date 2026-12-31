@@ -6,13 +6,12 @@
   "main": "./src/index.ts",
   "exports": {
     ".": "./src/index.ts",
-    "./chat": "./src/chat.ts",
-    "./messages": "./src/messages.ts",
     "./proyectos": "./src/proyectos.ts",
-    "./runtime": "./src/runtime.ts",
+    "./mesa": "./src/mesa.ts",
+    "./invisibles": "./src/invisibles.ts",
+    "./intentos": "./src/intentos.ts",
     "./rutinas": "./src/rutinas.ts",
-    "./terminal": "./src/terminal.ts",
-    "./worktree": "./src/worktree.ts"
+    "./terminal": "./src/terminal.ts"
   },
   "dependencies": {
     "zod": "4.6.7"

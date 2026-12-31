@@ -29,7 +29,7 @@ FIN
 `
 
 const barra = (page: Page) => page.getByRole('status', { name: 'Barra de estado' })
-const paleta = (page: Page) => page.locator('dialog.paleta')
+const paleta = (page: Page) => page.locator('dialog.paleta[open]')
 
 async function instalarFalso(projectRoot: string): Promise<void> {
   await mkdir(join(projectRoot, 'bin'), { recursive: true })
@@ -105,7 +105,8 @@ test('rutina: se activa, corre, avisa en el pie, abre su informe, y se apaga si 
     await page.getByRole('button', { name: '1 pendiente' }).click()
     await expect(paleta(page).getByRole('option')).toContainText('Su definición cambió')
     await otroEnter(page)
-    await expect(paleta(page).getByRole('option')).toContainText('apagada')
+    // La mesa puede seguir ahí mientras se desvanece.
+    await expect(page.locator('dialog.paleta:not(.mesa)').getByRole('option')).toContainText('apagada')
     expect(await corridas()).toBe(1)
   } finally {
     await estacion.close()

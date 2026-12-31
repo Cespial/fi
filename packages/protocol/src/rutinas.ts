@@ -10,12 +10,12 @@ export const rutinaIdSchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,31}$/)
 export const huellaSchema = z.string().regex(/^[0-9a-f]{64}$/)
 export const entradaIdSchema = z.string().regex(/^[0-9a-f]{16}$/)
 
-const lineaSchema = (maximo: number) =>
+export const lineaSchema = (maximo: number) =>
   z
     .string()
     .max(maximo)
     .regex(/^[^\p{Cc}\p{Zl}\p{Zp}]*$/u)
-const momentoSchema = z.number().int().nonnegative()
+export const momentoSchema = z.number().int().nonnegative()
 
 /** `detenida`: la cortó fi al cerrarse; no cuenta como error. */
 export const RESULTADOS_RUTINA = ['nada', 'atencion', 'error', 'cuota', 'detenida'] as const

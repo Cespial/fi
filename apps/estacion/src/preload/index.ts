@@ -1,29 +1,26 @@
 import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'electron'
-import { chatHistoryPageSchema, chatInfoSchema, type ChatHistoryPage } from '@estacion/protocol/chat'
-import { legacyOrphanQuarantineSummarySchema, type LegacyOrphanQuarantineSummary } from '@estacion/protocol/messages'
-import { runtimeDescriptorSchema, runtimeProbeSchema } from '@estacion/protocol/runtime'
-import {
-  worktreeDiffReviewSchema,
-  worktreeSourceInspectionSchema,
-  type TrackedChangesConsent,
-  type WorktreeDiffReview,
-  type WorktreeSourceInspection,
-} from '@estacion/protocol/worktree'
 import type {
-  ChatEvent,
-  ChatInfo,
+  EncargoVista,
   EstadoRutinas,
-  ExecutionProfile,
-  RuntimeDescriptor,
-  RuntimeProbe,
+  IntentoVista,
+  PlanDeIntentos,
+  Respuesta,
   SessionAttention,
   SessionInfo,
+  Vistazo,
 } from '@estacion/protocol'
+import { rechazoSchema, vistazoSchema } from '../../../../packages/protocol/src/mesa.js'
 import type { Config } from '../shared/config-tipos.js'
+import type { TandaConversaciones } from '../shared/conversaciones.js'
 import type { EventoDictado } from '../shared/dictado.js'
+import { esRutaLimpia, type EstadoEncargos } from '../shared/encargos.js'
+import { esMiradaCarpeta, type MiradaCarpeta } from '../shared/proyecto-nuevo.js'
 import {
   crearErrorEstacion,
   type EstacionErrorPayload,
+  type ResultadoDeRespuesta,
+  esIntentoVista,
+  esPlanDeIntentos,
   esPrefill,
   esRamaGit,
   esRutaDeArchivo,
@@ -60,8 +57,21 @@ function subscribe<A extends unknown[]>(channel: string, callback: (...args: A) 
   }
 }
 
+/** Una orden que responde con algo: lo devuelto no se lee si no es lo que dice `es`. */
+async function pedir<T>(es: (valor: unknown) => valor is T, channel: string, ...args: unknown[]): Promise<T> {
+  const result = await invoke<{ ok?: unknown; valor?: unknown } | null>(channel, ...args)
+  if (result?.ok === true && es(result.valor)) return result.valor
+  // `{ ok: true }` a secas tampoco vale aquí.
+  leerResultado(channel, result?.ok === true ? null : result)
+  throw new TypeError(`respuesta IPC inválida para ${channel}`)
+}
+
 async function invokeAuthoritativeCommand(channel: string, ...args: unknown[]): Promise<void> {
-  const result = await invoke<unknown>(channel, ...args)
+  leerResultado(channel, await invoke<unknown>(channel, ...args))
+}
+
+/** Lanza el error que traiga, o uno propio si no se entiende. */
+function leerResultado(channel: string, result: unknown): void {
   if (typeof result !== 'object' || result === null || Array.isArray(result) || !('ok' in result)) {
     throw new TypeError(`respuesta IPC inválida para ${channel}`)
   }
@@ -76,44 +86,6 @@ async function invokeAuthoritativeCommand(channel: string, ...args: unknown[]): 
     throw crearErrorEstacion(payload)
   }
   throw new TypeError(`respuesta IPC inválida para ${channel}`)
-}
-
-async function invokeLegacyQuarantine(
-  channel: 'estacion:legacy-quarantine-summary' | 'estacion:legacy-quarantine-purge',
-): Promise<LegacyOrphanQuarantineSummary> {
-  const result = await invoke<unknown>(channel)
-  if (typeof result !== 'object' || result === null || Array.isArray(result) || !('ok' in result)) {
-    throw new TypeError(`respuesta IPC inválida para ${channel}`)
-  }
-  if (result.ok === true && Object.keys(result).length === 2 && 'value' in result) {
-    return legacyOrphanQuarantineSummarySchema.parse(result.value)
-  }
-  if (
-    result.ok === false &&
-    Object.keys(result).length === 2 &&
-    'error' in result &&
-    validarIpcHaciaRenderer('estacion:error', [result.error])
-  ) {
-    const payload = result.error as EstacionErrorPayload
-    throw crearErrorEstacion(payload)
-  }
-  throw new TypeError(`respuesta IPC inválida para ${channel}`)
-}
-
-export type WorktreeSourceInitResult =
-  { ok: true; inspection: WorktreeSourceInspection } | { ok: false; error: EstacionErrorPayload }
-
-function parseWorktreeSourceResult(value: unknown): WorktreeSourceInitResult {
-  if (typeof value !== 'object' || value === null || Array.isArray(value) || !('ok' in value)) {
-    throw new TypeError('respuesta worktree-source-init inválida')
-  }
-  if (value.ok === true && 'inspection' in value) {
-    return { ok: true, inspection: worktreeSourceInspectionSchema.parse(value.inspection) }
-  }
-  if (value.ok === false && 'error' in value && validarIpcHaciaRenderer('estacion:error', [value.error])) {
-    return { ok: false, error: value.error as EstacionErrorPayload }
-  }
-  throw new TypeError('respuesta worktree-source-init inválida')
 }
 
 const api = {
@@ -138,6 +110,18 @@ const api = {
     if (comando !== null && !esPrefill(comando)) throw new TypeError('respuesta inválida al leer el último comando')
     return comando
   },
+  /** `false`: el daemon es anterior y no deja mirar ni responder sin ir a la terminal. */
+  admiteMesa: async (): Promise<boolean> => (await invoke<unknown>('estacion:admite-mesa')) === true,
+  /** Lo último de una terminal, sin engancharse; `null` si no se pudo saber. */
+  vistazo: async (id: string): Promise<Vistazo | null> =>
+    vistazoSchema.nullable().parse(await invoke<unknown>('estacion:mesa-vistazo', id)),
+  /** Escribe al agente de esa terminal y lo envía; `null` = hecho. */
+  responder: async (id: string, respuesta: Respuesta): Promise<ResultadoDeRespuesta> => {
+    const resultado = await invoke<unknown>('estacion:mesa-responder', id, respuesta)
+    return resultado === 'sin-conexion' ? resultado : rechazoSchema.nullable().parse(resultado)
+  },
+  /** Da por visto el estado `seq` de una terminal. */
+  atencionVista: (id: string, seq: number) => send('estacion:atencion-vista', id, seq),
   attach: (id: string, cols: number, rows: number) => send('estacion:attach', id, cols, rows),
   detach: (id: string) => send('estacion:detach', id),
   attachedAck: (id: string, generation: number) => send('estacion:attached-ack', id, generation),
@@ -158,68 +142,6 @@ const api = {
     return enabled
   },
 
-  chatList: () => send('estacion:chat-list'),
-  legacyQuarantineSummary: (): Promise<LegacyOrphanQuarantineSummary> =>
-    invokeLegacyQuarantine('estacion:legacy-quarantine-summary'),
-  legacyQuarantinePurge: (): Promise<LegacyOrphanQuarantineSummary> =>
-    invokeLegacyQuarantine('estacion:legacy-quarantine-purge'),
-  runtimeList: async (): Promise<RuntimeDescriptor[]> => {
-    const result = await invoke<unknown>('estacion:runtime-list')
-    return runtimeDescriptorSchema.array().max(128).parse(result)
-  },
-  runtimeProbe: async (runtimeId?: string, profile: ExecutionProfile = 'managed-safe'): Promise<RuntimeProbe[]> => {
-    const result = await invoke<unknown>('estacion:runtime-probe', runtimeId ?? null, profile)
-    return runtimeProbeSchema.array().max(128).parse(result)
-  },
-  chatCreate: async (
-    cwd: string,
-    prompt: string,
-    runtimeId: string,
-    profile: ExecutionProfile,
-    trackedChangesConsent?: TrackedChangesConsent,
-  ): Promise<ChatInfo> => {
-    const result = await invoke<unknown>(
-      'estacion:chat-create',
-      cwd,
-      prompt,
-      runtimeId,
-      profile,
-      trackedChangesConsent ?? null,
-    )
-    return chatInfoSchema.parse(result)
-  },
-  worktreeSourceInspect: async (cwd: string): Promise<WorktreeSourceInspection> => {
-    const result = await invoke<unknown>('estacion:worktree-source-inspect', cwd)
-    const parsed = parseWorktreeSourceResult(result)
-    if (parsed.ok) return parsed.inspection
-    const error = new Error(parsed.error.message) as Error & Pick<EstacionErrorPayload, 'code' | 'retryable'>
-    error.code = parsed.error.code
-    error.retryable = parsed.error.retryable
-    throw error
-  },
-  worktreeSourceInit: async (cwd: string): Promise<WorktreeSourceInitResult> => {
-    const result = await invoke<unknown>('estacion:worktree-source-init', cwd)
-    return parseWorktreeSourceResult(result)
-  },
-  worktreeDiff: async (id: string): Promise<WorktreeDiffReview> => {
-    const result = await invoke<unknown>('estacion:worktree-diff', id)
-    return worktreeDiffReviewSchema.parse(result)
-  },
-  chatInput: (id: string, texto: string): Promise<void> => invokeAuthoritativeCommand('estacion:chat-input', id, texto),
-  chatSuscribir: (id: string, afterSeq?: number) => send('estacion:chat-suscribir', id, afterSeq ?? null),
-  chatHistoryBefore: async (id: string, beforeSeq: number): Promise<ChatHistoryPage> => {
-    const result = await invoke<unknown>('estacion:chat-history-before', id, beforeSeq)
-    return chatHistoryPageSchema.parse(result)
-  },
-  chatDesuscribir: (id: string) => send('estacion:chat-desuscribir', id),
-  chatAprobar: (id: string, aprobacionId: string, permitir: boolean, razon: string | null): Promise<void> =>
-    invoke<void>('estacion:chat-aprobar', id, aprobacionId, permitir, razon),
-  chatResponder: (id: string, preguntaId: string, respuesta: string): Promise<void> =>
-    invoke<void>('estacion:chat-responder', id, preguntaId, respuesta),
-  chatDetener: (id: string) => send('estacion:chat-detener', id),
-  chatRenombrar: (id: string, name: string | null) => send('estacion:chat-renombrar', id, name),
-  chatBorrar: (id: string): Promise<void> => invoke<void>('estacion:chat-borrar', id),
-
   onSessions: (cb: (sessions: SessionInfo[]) => void) => subscribe<[SessionInfo[]]>('estacion:sessions', cb),
   /** Lista completa en cada cambio; `null` = el daemon no informa del estado de las terminales. */
   onAtencion: (cb: (estados: SessionAttention[] | null) => void) =>
@@ -231,6 +153,20 @@ const api = {
     invokeAuthoritativeCommand('estacion:rutina-activar', proyecto, rutina, huella),
   correrRutina: (proyecto: string, rutina: string, huella: string): Promise<void> =>
     invokeAuthoritativeCommand('estacion:rutina-correr', proyecto, rutina, huella),
+  /** Los encargos con sus intentos, todos, en cada cambio; `null` = sin conexión. Un daemon anterior no avisa nunca. */
+  onIntentos: (cb: (encargos: EncargoVista[] | null) => void) =>
+    subscribe<[EncargoVista[] | null]>('estacion:intentos', cb),
+  /** Lo que se haría con un encargo en ese proyecto; rechaza con el motivo si no se puede. */
+  planDeIntentos: (proyecto: string): Promise<PlanDeIntentos> =>
+    pedir(esPlanDeIntentos, 'estacion:intentos-plan', proyecto),
+  empezarIntentos: (proyecto: string, huella: string, agentes: string[], encargo: string): Promise<void> =>
+    invokeAuthoritativeCommand('estacion:intentos-empezar', proyecto, huella, agentes, encargo),
+  /** Guarda en su rama lo que haya ahora en su copia, y lo devuelve contado. */
+  revisarIntento: (id: string): Promise<IntentoVista> => pedir(esIntentoVista, 'estacion:intento-revisar', id),
+  /** Borra su copia, si `marca` sigue siendo la de lo último que se vio; `null` = se sabe que no se pudo medir. */
+  descartarIntento: (id: string, marca: string | null): Promise<void> =>
+    invokeAuthoritativeCommand('estacion:intento-descartar', id, marca),
+  intentosVistos: (encargo: string) => send('estacion:intentos-vistos', encargo),
   bandejaVista: (id: string) => send('estacion:bandeja-vista', id),
   onAttached: (cb: (id: string, snapshot: string, generation: number) => void) =>
     subscribe<[string, string, number]>('estacion:attached', cb),
@@ -249,24 +185,13 @@ const api = {
    * estuviera suscrito cuando la página terminó de cargar. */
   pedirConfig: () => send('estacion:config-pedir'),
 
-  onChats: (cb: (chats: ChatInfo[]) => void) => subscribe<[ChatInfo[]]>('estacion:chats', cb),
-  onChatEvent: (cb: (id: string, evento: ChatEvent, seq: number | null) => void) =>
-    subscribe<[string, ChatEvent, number | null]>('estacion:chat-event', cb),
-  onChatTranscript: (
-    cb: (id: string, eventos: ChatEvent[], startSeq: number, nextSeq: number, truncated: boolean) => void,
-  ) => subscribe<[string, ChatEvent[], number, number, boolean]>('estacion:chat-transcript', cb),
-  onChatTranscriptError: (cb: (id: string, message: string) => void) =>
-    subscribe<[string, string]>('estacion:chat-transcript-error', cb),
-
-  /** Terminales a la vista en algún panel; `[]` con un chat delante. */
+  /** Terminales a la vista en algún panel. */
   visibles: (ids: string[]) => send('estacion:visibles', ids),
   /** De qué proceso venía cada terminal que fi reabrió: así la nombran los avisos. */
   origenes: (origenes: Array<{ id: string; cwd: string; command: string }>) => send('estacion:origenes', origenes),
-  notificar: (titulo: string, cuerpo: string, esActivo: boolean) =>
-    send('estacion:notificar', titulo, cuerpo, esActivo),
   abrirUrl: (url: string) => send('estacion:abrir-url', url),
   menuContextual: (haySeleccion: boolean) => send('estacion:menu-contextual', haySeleccion),
-  menuFila: (tipo: 'chat' | 'terminal', id: string) => send('estacion:menu-fila', tipo, id),
+  menuFila: (id: string) => send('estacion:menu-fila', id),
 
   leerPortapapeles: async (): Promise<string> => {
     const texto = await invoke<unknown>('estacion:portapapeles-leer')
@@ -284,12 +209,27 @@ const api = {
     }
     return existentes as string[]
   },
+  /** Busca en las conversaciones guardadas de Claude y Codex; con `consulta: null` se deja lo que hubiera en marcha. */
+  buscarConversaciones: (n: number, consulta: string | null, carpeta: string | null) =>
+    send('estacion:conversaciones-buscar', n, consulta, carpeta),
+  onConversaciones: (cb: (tanda: TandaConversaciones) => void) =>
+    subscribe<[TandaConversaciones]>('estacion:conversaciones', cb),
   /** Rama de Git de una carpeta, o el commit corto; `null` si no es un repositorio. */
   ramaGit: async (carpeta: string): Promise<string | null> => {
     const rama = await invoke<unknown>('estacion:rama-git', carpeta)
     if (rama !== null && !esRamaGit(rama)) throw new TypeError('respuesta inválida al leer la rama')
     return rama
   },
+  /** Qué se añadiría a `config.json` para esa carpeta. No escribe nada. */
+  mirarCarpeta: (carpeta: string): Promise<MiradaCarpeta> => pedir(esMiradaCarpeta, 'estacion:proyecto-mirar', carpeta),
+  /** Añade lo que se enseñó, si `huella` sigue siendo la suya; devuelve su id. La configuración nueva llega antes. */
+  anadirProyecto: (carpeta: string, huella: string): Promise<string> =>
+    pedir((id): id is string => typeof id === 'string', 'estacion:proyecto-anadir', carpeta, huella),
+  /** Lo quita de `config.json`. `carpeta`, como está escrita ahí. */
+  quitarProyecto: (id: string, carpeta: string): Promise<void> =>
+    invokeAuthoritativeCommand('estacion:proyecto-quitar', id, carpeta),
+  /** Abre `config.json` en el editor de texto por defecto. */
+  abrirConfig: (): Promise<void> => invokeAuthoritativeCommand('estacion:config-abrir'),
   /** Dónde está un archivo soltado en la ventana; `null` si no viene del disco o no se puede escribir. */
   rutaDeArchivo: (archivo: File): string | null => {
     const ruta = webUtils.getPathForFile(archivo)
@@ -313,14 +253,20 @@ const api = {
   /** No llega nada más de ese dictado. */
   dictadoCancelar: (id: number) => send('estacion:dictado-cancelar', id),
   onDictado: (cb: (evento: EventoDictado) => void) => subscribe<[EventoDictado]>('estacion:dictado', cb),
-  elegirDirectorio: async (): Promise<string | null> => {
-    const ruta = await invoke<unknown>('estacion:elegir-directorio')
-    if (ruta === null) return null
-    if (typeof ruta !== 'string' || !ruta.startsWith('/') || ruta.length > 4096 || ruta.includes('\0')) {
-      throw new TypeError('respuesta inválida al elegir el directorio')
-    }
+  /** Mira ya la carpeta de encargos. `forzar`: el que se quiere traer de Drive aunque no esté en el Mac. */
+  mirarEncargos: (forzar: string | null) => send('estacion:encargos-mirar', forzar),
+  /** Guarda lo que se enseñó y devuelve dónde: es lo que lee el agente. `null`: ese texto ya no es el último. */
+  copiarEncargo: async (id: string, huella: string): Promise<string | null> => {
+    const ruta = await invoke<unknown>('estacion:encargo-copiar', id, huella)
+    if (ruta !== null && !esRutaLimpia(ruta)) throw new TypeError('respuesta inválida al copiar el encargo')
     return ruta
   },
+  encargoVisto: (id: string, firma: string) => send('estacion:encargo-visto', id, firma),
+  /** Lista completa en cada cambio. */
+  onEncargos: (cb: (estado: EstadoEncargos) => void) => subscribe<[EstadoEncargos]>('estacion:encargos', cb),
+  grokDisponible: async (): Promise<boolean> => (await invoke<unknown>('estacion:grok-disponible')) === true,
+  /** Lo deja escrito en Grok Bot, sin enviarlo. */
+  enviarAGrok: (texto: string): Promise<void> => invoke<void>('estacion:enviar-a-grok', texto),
 }
 
 contextBridge.exposeInMainWorld('estacion', api)

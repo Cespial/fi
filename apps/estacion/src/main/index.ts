@@ -9,7 +9,6 @@ import {
   Menu,
   nativeTheme,
   net,
-  Notification,
   powerMonitor,
   protocol,
   shell,
@@ -23,11 +22,16 @@ import { DaemonClient } from '@estacion/client'
 import { connectBridge } from './bridge.js'
 import { conectarAvisosDeRutinas } from './avisos-rutinas.js'
 import { conectarAvisos } from './conectar-avisos.js'
+import { conectarConversaciones } from './conectar-conversaciones.js'
 import { conectarDictado, dictadoDisponible } from './conectar-dictado.js'
+import { conectarEncargos } from './conectar-encargos.js'
+import { conectarProyectos } from './conectar-proyectos.js'
 import { CONFIG_POR_DEFECTO, leerConfig, rutaConfig, vigilarConfig, type Config } from './config.js'
 import { actualizacionPendiente, ensureDaemon, prepararDaemon, terminarActualizacion } from './daemon-launcher.js'
+import { nombreDeApp, otraFiAbierta } from './otra-fi.js'
+import { registrarEnvioAGrok } from './enviar-a-grok.js'
 import { migrarConfig, prepararDatosDeUsuario } from './migracion-fi.js'
-import { plantillaContextual, plantillaContextualChat, plantillaContextualTerminal } from './menu-contextual.js'
+import { plantillaContextual, plantillaContextualTerminal } from './menu-contextual.js'
 import { crearSupervisor } from './supervisor.js'
 import { crearHandlerRenderer, ESQUEMA_RENDERER, URL_RENDERER } from './renderer-protocol.js'
 import { validarIpcDesdeRenderer, validarIpcHaciaRenderer } from '../shared/ipc-seguro.js'
@@ -37,11 +41,13 @@ import {
   politicaSeguridadContenido,
 } from '../shared/url-segura.js'
 
+/** Con el Mac muy cargado el daemon vive, pero tarda en contestar. */
+const SALUDO_DEL_DAEMON_MS = 10_000
+
 const sesionesConCsp = new WeakSet<Session>()
 const contenidosBlindados = new WeakSet<WebContents>()
 const renderersConfiables = new Set<number>()
 let portapapelesRegistrado = false
-let selectorDirectorioRegistrado = false
 let actualizacionRegistrada = false
 let dictadoRegistrado = false
 let configActual: Config = CONFIG_POR_DEFECTO
@@ -117,24 +123,6 @@ function registrarPortapapeles(): void {
   })
 }
 
-function registrarSelectorDirectorio(): void {
-  if (selectorDirectorioRegistrado) return
-  selectorDirectorioRegistrado = true
-  ipcMain.handle('estacion:elegir-directorio', async (evento) => {
-    if (!esRendererConfiable(evento) || !validarIpcDesdeRenderer('estacion:elegir-directorio', [])) {
-      throw new Error('remitente IPC no autorizado')
-    }
-    const parent = BrowserWindow.fromWebContents(evento.sender)
-    if (parent === null) throw new Error('la ventana solicitante ya no existe')
-    const result = await dialog.showOpenDialog(parent, {
-      title: 'Elegir proyecto para el agente',
-      buttonLabel: 'Usar este proyecto',
-      properties: ['openDirectory', 'createDirectory'],
-    })
-    return result.canceled ? null : (result.filePaths[0] ?? null)
-  })
-}
-
 /** El daemon sobrevive a la app: tras una actualización puede seguir vivo el de antes. */
 function registrarActualizacion(): void {
   if (actualizacionRegistrada) return
@@ -207,6 +195,24 @@ function blindarNavegacion(contenido: WebContents): void {
 // olvidar copiar la configuración defensiva de la ventana principal.
 app.on('web-contents-created', (_evento, contenido) => blindarNavegacion(contenido))
 
+/** `false`: el usuario prefiere salir. */
+async function quiereReintentar(window: BrowserWindow, error: unknown): Promise<boolean> {
+  const lento = (error as { code?: unknown } | null)?.code === 'REQUEST_TIMEOUT'
+  const { response } = await dialog.showMessageBox(window, {
+    type: 'warning',
+    message: lento ? 'fi tarda en responder' : 'fi no pudo arrancar',
+    detail: lento
+      ? 'Tus terminales siguen abiertas. Espera un momento y reintenta.'
+      : error instanceof Error
+        ? error.message
+        : 'Ocurrió un error de arranque.',
+    buttons: ['Reintentar', 'Salir'],
+    defaultId: 0,
+    cancelId: 1,
+  })
+  return response === 0
+}
+
 async function createWindow(): Promise<void> {
   const entradaRenderer = process.env.ELECTRON_RENDERER_URL
   const urlDesarrollo = normalizarUrlRendererDesarrollo(entradaRenderer, app.isPackaged)
@@ -218,7 +224,7 @@ async function createWindow(): Promise<void> {
     width: 1200,
     height: 800,
     // El modo compacto se hace cargo del reflow/zoom, pero por debajo de esta
-    // caja ni el diálogo de aprobación ni el terminal conservan un target de
+    // caja ni un diálogo ni el terminal conservan un target de
     // interacción razonable. El usuario aún puede usar 200–400% de zoom: ese
     // zoom reduce el viewport CSS y activa el overlay de sidebar.
     minWidth: 680,
@@ -297,16 +303,12 @@ async function createWindow(): Promise<void> {
   // canal explícito `estacion:abrir-url` y siempre terminan en el navegador.
   blindarNavegacion(window.webContents)
 
-  const arrancar = async (): Promise<void> => {
-    const path = await prepararDaemon()
-    if (arranqueCancelado()) return
-    const client = new DaemonClient(path)
+  const crearCliente = (path: string): DaemonClient => {
+    const client = new DaemonClient(path, undefined, { handshakeTimeoutMs: SALUDO_DEL_DAEMON_MS })
     clientePropio = client
 
-    // Arranque directo: el chat vacío, si hace falta, lo crea el renderer al
-    // recibir la lista de chats vacía. Si el PROCESO del demonio muere, el
-    // cliente reintenta conectar pero no hay socket al que volver: el
-    // supervisor es quien lo relanza.
+    // Si el PROCESO del demonio muere, el cliente reintenta conectar pero no hay
+    // socket al que volver: el supervisor es quien lo relanza.
     const supervisor = crearSupervisor({ relanzar: ensureDaemon })
     supervisorPropio = supervisor
     registrarDesmontaje(
@@ -319,9 +321,34 @@ async function createWindow(): Promise<void> {
         }
       }),
     )
+    return client
+  }
 
-    await client.connect()
-    if (arranqueCancelado()) return
+  /** `null`: se cerró la ventana, o el usuario eligió salir. */
+  const conectar = async (): Promise<DaemonClient | null> => {
+    for (;;) {
+      try {
+        const path = await prepararDaemon()
+        if (arranqueCancelado()) return null
+        const client = clientePropio ?? crearCliente(path)
+        await client.connect()
+        return arranqueCancelado() ? null : client
+      } catch (error) {
+        if (arranqueCancelado()) return null
+        console.error('fi no pudo conectarse a sus terminales:', error)
+        const reintentar = await quiereReintentar(window, error)
+        if (arranqueCancelado()) return null
+        if (!reintentar) {
+          app.quit()
+          return null
+        }
+      }
+    }
+  }
+
+  const arrancar = async (): Promise<void> => {
+    const client = await conectar()
+    if (client === null) return
     const avisos = conectarAvisos(
       window,
       client,
@@ -330,40 +357,31 @@ async function createWindow(): Promise<void> {
     )
     registrarDesmontaje(avisos.desmontar)
     registrarDesmontaje(
-      conectarAvisosDeRutinas(window, client, () => enviarAWindow(window, 'estacion:menu', 'bandeja')),
+      conectarAvisosDeRutinas(window, client, () => enviarAWindow(window, 'estacion:menu', 'abrir-mesa')),
     )
     registrarDesmontaje(connectBridge(window, client, avisos.alCambiarVisibles, avisos.alCambiarOrigenes))
-
-    // El renderer sabe QUÉ pasó; el principal sabe si la ventana está al frente.
-    // Solo molestamos cuando el usuario no está mirando ESE chat.
-    const desmontarAviso = (() => {
-      const listener = (evento: Electron.IpcMainEvent, titulo: string, cuerpo: string, esActivo: boolean) => {
-        // ipcMain es un singleton del proceso: sin este filtro, con dos ventanas
-        // abiertas cada aviso se multiplicaría por cada oyente registrado.
-        if (!esFramePrincipal(evento, window)) return
-        if (!validarIpcDesdeRenderer('estacion:notificar', [titulo, cuerpo, esActivo])) return
-        // Solo molestamos si el usuario no está mirando ESE chat: ventana sin
-        // foco, o chat distinto del que tiene delante.
-        if (window.isFocused() && esActivo) return
-        // Título, prompt y última respuesta son datos legales/código privado y
-        // pueden aparecer en una pantalla bloqueada. La notificación solo dice
-        // que hay trabajo pendiente; la app revela el detalle al abrirla.
-        if (Notification.isSupported()) {
-          new Notification({ title: 'fi', body: 'Un agente necesita tu atención.' }).show()
-        }
-      }
-      ipcMain.on('estacion:notificar', listener)
-      return () => {
-        ipcMain.removeListener('estacion:notificar', listener)
-      }
-    })()
-    registrarDesmontaje(desmontarAviso)
 
     registrarDesmontaje(
       conectarDictado(
         (evento) => esFramePrincipal(evento, window),
         () => configActual,
         (evento) => enviarAWindow(window, 'estacion:dictado', evento),
+      ),
+    )
+
+    registrarDesmontaje(
+      conectarConversaciones(
+        (evento) => esFramePrincipal(evento, window),
+        (tanda) => enviarAWindow(window, 'estacion:conversaciones', tanda),
+        () => configActual,
+      ),
+    )
+
+    registrarDesmontaje(
+      conectarEncargos(
+        (evento) => esFramePrincipal(evento, window),
+        () => configActual.encargos,
+        (estado) => enviarAWindow(window, 'estacion:encargos', estado),
       ),
     )
 
@@ -414,19 +432,18 @@ async function createWindow(): Promise<void> {
     registrarDesmontaje(desmontarContextual)
 
     const desmontarMenuFila = (() => {
-      const listener = (evento: Electron.IpcMainEvent, tipo: 'chat' | 'terminal', id: string) => {
+      const listener = (evento: Electron.IpcMainEvent, id: string) => {
         if (!esFramePrincipal(evento, window)) return
-        if (!validarIpcDesdeRenderer('estacion:menu-fila', [tipo, id])) return
-        const items = tipo === 'chat' ? plantillaContextualChat() : plantillaContextualTerminal()
+        if (!validarIpcDesdeRenderer('estacion:menu-fila', [id])) return
         Menu.buildFromTemplate(
-          items.map((item) => ({
+          plantillaContextualTerminal().map((item) => ({
             label: item.label,
             enabled: item.enabled,
             // Reusa el canal `estacion:menu` que ya escuchan varios componentes:
-            // el prefijo `tipo-` y el `:id` es lo que le permite a Sidebar saber
+            // el prefijo `terminal-` y el `:id` es lo que le permite a Sidebar saber
             // de qué fila viene, sin abrir un canal de vuelta nuevo.
             click: () => {
-              enviarAWindow(window, 'estacion:menu', `${tipo}-${item.accion}:${id}`)
+              enviarAWindow(window, 'estacion:menu', `terminal-${item.accion}:${id}`)
             },
           })),
         ).popup({ window })
@@ -462,6 +479,7 @@ async function createWindow(): Promise<void> {
     })()
     registrarDesmontaje(desmontarPedirConfig)
     registrarDesmontaje(vigilarConfig(rutaConfig(), enviarConfig))
+    registrarDesmontaje(conectarProyectos((evento) => esFramePrincipal(evento, window), enviarConfig))
 
     if (urlDesarrollo !== null) {
       await window.loadURL(urlDesarrollo)
@@ -479,8 +497,22 @@ async function createWindow(): Promise<void> {
   }
 }
 
+/** La que ya estaba pasa al frente; si es otra copia, el usuario creería que es esta. */
+async function avisarDeOtraFi(): Promise<void> {
+  const otra = await otraFiAbierta(app.getPath('userData'), process.execPath)
+  if (otra === null) return
+  app.focus({ steal: true })
+  // Sin el bloqueo de instancia, `ready` no llega mientras no se salga: este diálogo es el que no lo necesita.
+  dialog.showErrorBox(
+    'Ya hay otra fi abierta',
+    `Es «${nombreDeApp(otra)}» (${otra}). Ciérrala con ⌘Q, que tus terminales siguen vivas, y vuelve a abrir esta.`,
+  )
+}
+
 if (!instanciaPrincipal) {
-  app.quit()
+  avisarDeOtraFi()
+    .catch((error) => console.error('no se pudo avisar de la otra fi:', error))
+    .finally(() => app.quit())
 } else {
   app.on('second-instance', () => {
     const window = BrowserWindow.getAllWindows()[0]
@@ -503,7 +535,8 @@ if (!instanciaPrincipal) {
     .then(async () => {
       // Empaquetada, el Dock toma el icono del bundle.
       if (!app.isPackaged) app.dock?.setIcon(join(import.meta.dirname, '../../build/icono/fi-dock.png'))
-      // Antes de crear la ventana: su fondo y el menú dependen de ella.
+      instalarMenu()
+      // Antes de crear la ventana: su fondo depende de ella.
       aplicarConfig(await leerConfig())
       protocol.handle(
         ESQUEMA_RENDERER,
@@ -512,9 +545,9 @@ if (!instanciaPrincipal) {
       // Solo existe después de `ready`.
       powerMonitor.on('shutdown', congelarEspacio)
       registrarPortapapeles()
-      registrarSelectorDirectorio()
       registrarActualizacion()
       registrarDictado()
+      registrarEnvioAGrok(esRendererConfiable)
       primeraVentanaPedida = true
       return createWindow()
     })
@@ -556,22 +589,14 @@ function menuAccion(accion: string): void {
   if (window) enviarAWindow(window, 'estacion:menu', accion)
 }
 
-/** Lo que la configuración cambia fuera del renderer: tema nativo y menú. */
+/** Lo que la configuración cambia fuera del renderer: el tema nativo. */
 function aplicarConfig(config: Config): void {
   configActual = config
   // Los menús nativos siguen al tema de fi, esté como esté el sistema.
   nativeTheme.themeSource = config.tema === 'claro' ? 'light' : 'dark'
-  instalarMenu(config.chatPropio)
 }
 
-let menuInstalado: boolean | null = null
-
-function instalarMenu(chatPropio: boolean): void {
-  if (menuInstalado === chatPropio) return
-  menuInstalado = chatPropio
-  const nuevoChat: MenuItemConstructorOptions[] = chatPropio
-    ? [{ label: 'Nuevo chat', accelerator: 'Shift+CmdOrCtrl+T', click: () => menuAccion('nueva') }]
-    : []
+function instalarMenu(): void {
   const herramientasDesarrollo: MenuItemConstructorOptions[] = app.isPackaged
     ? []
     : [{ type: 'separator' }, { role: 'toggleDevTools' }]
@@ -584,7 +609,6 @@ function instalarMenu(chatPropio: boolean): void {
           { label: 'Nueva terminal', accelerator: 'CmdOrCtrl+T', click: () => menuAccion('nueva-terminal') },
           { label: 'Abrir agente…', accelerator: 'CmdOrCtrl+J', click: () => menuAccion('agentes') },
           { label: 'Proyectos…', accelerator: 'CmdOrCtrl+P', click: () => menuAccion('proyectos') },
-          ...nuevoChat,
           { type: 'separator' },
           { label: 'Dividir a la derecha', accelerator: 'CmdOrCtrl+D', click: () => menuAccion('dividir-derecha') },
           { label: 'Dividir abajo', accelerator: 'Shift+CmdOrCtrl+D', click: () => menuAccion('dividir-abajo') },
@@ -636,9 +660,9 @@ function instalarMenu(chatPropio: boolean): void {
           { role: 'zoom' },
           { type: 'separator' },
           {
-            label: 'Siguiente que te necesita',
+            label: 'Mesa',
             accelerator: 'CmdOrCtrl+U',
-            click: () => menuAccion('siguiente-atencion'),
+            click: () => menuAccion('mesa'),
           },
           {
             label: 'Volver a la terminal anterior',
@@ -669,7 +693,7 @@ function instalarMenu(chatPropio: boolean): void {
           },
           { type: 'separator' },
           ...Array.from({ length: 9 }, (_, i) => ({
-            label: `Sesión ${i + 1}`,
+            label: `Terminal ${i + 1}`,
             accelerator: `CmdOrCtrl+${i + 1}`,
             click: () => menuAccion(`sesion-${i + 1}`),
           })),

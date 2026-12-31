@@ -188,6 +188,7 @@ export function usePaneles(sesiones: readonly SessionInfo[], lienzo: RefObject<H
     montadas,
     conFoco: sesionConFoco(disposicion),
     anterior: anteriorDe(estado),
+    recientes: estado.recientes,
     acciones,
   }
 }

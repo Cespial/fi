@@ -1,14 +1,28 @@
 import { randomBytes } from 'node:crypto'
 import { statSync } from 'node:fs'
+import { homedir } from 'node:os'
 import {
   LINEAS_DE_SCROLLBACK,
   MAX_PTY_COLUMNS,
   MAX_PTY_ROWS,
+  sinInvisibles,
   type SessionAttention,
+  type Rechazo,
+  type Respuesta,
   type SessionInfo,
 } from '@estacion/protocol'
-import { lineaSinEnvoltorios } from './agentes-terminal.js'
+import { esDeSoloLectura, lineaSinEnvoltorios } from './agentes-terminal.js'
 import { aplicarSenal, atencionInicial, atencionPublica, claseDeEntrada, type Senal } from './atencion.js'
+import {
+  admiteTexto,
+  agenteLeyendo,
+  comoPegado,
+  esperaAlAbrir,
+  leerPantalla,
+  seVeEscrito,
+  type EstadoMesa,
+  type Lectura,
+} from './mesa.js'
 import { DEFAULT_MAX_PENDING_PTY_INPUT_BYTES, PtyHost } from './pty-host.js'
 import { TerminalBuffer } from './terminal-buffer.js'
 
@@ -42,10 +56,14 @@ function esControl(data: string | Uint8Array): boolean {
   return codigo !== undefined && codigo < 0x20 && codigo !== 0x09 && codigo !== 0x0a && codigo !== 0x0d
 }
 
+function empiezaPor(data: string | Uint8Array, inicio: string): boolean {
+  if (typeof data === 'string') return data.startsWith(inicio)
+  return String.fromCharCode(...data.subarray(0, inicio.length)) === inicio
+}
+
 /** `ESC [`, `ESC ]` y `ESC P`: respuestas automáticas y eventos de foco. Nadie las tecleó. */
 function esRespuestaAutomatica(data: string | Uint8Array): boolean {
-  const inicio = typeof data === 'string' ? data.slice(0, 2) : String.fromCharCode(...data.subarray(0, 2))
-  return inicio === '\x1b[' || inicio === '\x1b]' || inicio === '\x1bP'
+  return ['\x1b[', '\x1b]', '\x1bP'].some((inicio) => empiezaPor(data, inicio))
 }
 
 /**
@@ -62,6 +80,20 @@ export function esRespuestaAConsulta(data: string | Uint8Array): boolean {
   )
 }
 
+const ENTRE_DIBUJOS_MS = 30
+/** Lo que se espera a ver escrito lo pegado; y a verlo borrado. */
+const PLAZO_ECO_MS = 2_000
+const PLAZO_BORRAR_MS = 600
+const REPOSO_ANTES_DE_ENTER_MS = 100
+/** Cada cuánto se busca en la pantalla un menú que nadie anuncia, mientras cambie. */
+const ENTRE_MIRADAS_MS = 200
+/** Con el Mac cargado, `ps` puede no contestar a tiempo, y un menú quieto no vuelve a cambiar la pantalla: se insiste, cada vez menos. */
+const MIRADAS_SIN_CODEX = 20
+const MAX_ENTRE_MIRADAS_MS = 5_000
+
+/** Cuánto vale saber quién lee: el vistazo se pide cuatro veces por segundo. */
+const VIGENCIA_LECTOR_MS = 1_000
+
 /** Lo que se escribe al ver el primer prompt: el comando con su Enter, o el texto sin enviar. */
 export function lineaInicial(options: Pick<SessionOptions, 'command' | 'prefill'>): string | null {
   return options.command === null ? (options.prefill ?? null) : `${options.command}\r`
@@ -75,8 +107,8 @@ export function lineaInicial(options: Pick<SessionOptions, 'command' | 'prefill'
  * drenar («write data discarded, use flow control to avoid losing data»). La
  * llamada vive dentro del manejador de datos de la PTY, y node-pty no envuelve
  * a sus emisores en `try/catch`: sin este catch la excepción escala a
- * excepción no capturada y se lleva por delante al demonio ENTERO —todas las
- * PTY y todos los chats, incluido uno a mitad de turno— porque el usuario hizo
+ * excepción no capturada y se lleva por delante al demonio ENTERO —todas
+ * las PTY— porque el usuario hizo
  * `cat` de un archivo enorme.
  *
  * Deshacer la marca encolada tampoco es cosmético: si la escritura falla, ese
@@ -133,6 +165,11 @@ export class Session {
   #atencion = atencionInicial(this.id, this.#createdAt)
   #atencionListeners = new Set<() => void>()
   #ultimoComando: string | null = null
+  #lector: { cuando: number; agente: Promise<string | null> } | null = null
+  /** La respuesta que se está escribiendo. `ajena`: alguien tecleó en la terminal entretanto. */
+  #respuesta: { ajena: boolean } | null = null
+  #mirada: NodeJS.Timeout | null = null
+  #reintento = false
   // FIFO de "¿había visor enganchado?" por cada chunk que entró a #buffer,
   // en el mismo orden en que #buffer los va a parsear. Ver el porqué junto
   // a donde se empuja y donde se lee.
@@ -234,6 +271,7 @@ export class Session {
       // demonio es para el snapshot, pero el visor pinta de este chorro. Que
       // el buffer se atragante no puede dejar la pantalla del usuario muda.
       for (const listener of this.#outputListeners) listener(data)
+      this.#buscarMenu()
     })
 
     this.#pty.onExit((exitCode) => {
@@ -311,6 +349,183 @@ export class Session {
     this.#ultimoComando = comando
   }
 
+  /** Las últimas líneas de lo que se ve y si se le puede responder. No engancha ni cambia nada. */
+  async vistazo(): Promise<EstadoMesa> {
+    const agente = await this.#quienLee()
+    if (agente !== null) await this.#asentar()
+    const { lineas, campo } = leerPantalla(this.#buffer.pantalla())
+    const { seq } = this.#atencion
+    const responde = agente !== null && this.#admite(agente, campo)
+    const porque = agente === null || responde ? null : this.#porQueNo(agente, campo)
+    return { lineas, seq, responde, ...(porque !== null && { porque }) }
+  }
+
+  #porQueNo(agente: string, campo: Lectura['campo']): NonNullable<EstadoMesa['porque']> | null {
+    const { state, source } = this.#atencion
+    if (state === 'needs-you' || esDeSoloLectura(homedir(), this.#options.cwd, this.#options.command)) return null
+    // Que haya un comando en marcha no dice si el agente hace algo.
+    if (!admiteTexto(this.#atencion, agente)) return state === 'busy' && source !== 'mark' ? 'trabaja' : null
+    return campo === 'lleno' ? 'escrito' : null
+  }
+
+  #buscarMenu(intentos = MIRADAS_SIN_CODEX): void {
+    // Lo recién pintado no espera al próximo reintento.
+    if (this.#mirada !== null && this.#reintento) {
+      clearTimeout(this.#mirada)
+      this.#mirada = null
+    }
+    this.#reintento = intentos < MIRADAS_SIN_CODEX
+    this.#mirada ??= setTimeout(
+      () => {
+        this.#mirada = null
+        void this.#mirarMenu(intentos).catch(() => {})
+      },
+      Math.min(MAX_ENTRE_MIRADAS_MS, ENTRE_MIRADAS_MS * 2 ** (MIRADAS_SIN_CODEX - intentos)),
+    )
+  }
+
+  async #mirarMenu(intentos: number): Promise<void> {
+    // Lo recién llegado puede no estar dibujado, y nadie volvería a mirar.
+    await this.#dibujar()
+    const { menu, conHooks, programa, state } = this.#atencion
+    // Quien dice su estado no necesita que se le adivine; en su prompt, el shell tampoco.
+    if (!this.#alive || conHooks || programa !== null || !(menu || state === 'busy' || state === 'unknown')) return
+    const seVe = () => this.#alive && esperaAlAbrir(this.#buffer.pantalla())
+    if (seVe() === menu) return
+    if (!menu && (await this.#quienLeeYa()) !== 'codex') {
+      if (intentos > 1) this.#buscarMenu(intentos - 1)
+      return
+    }
+    this.recibirSenal({ tipo: 'menu', visible: seVe() })
+  }
+
+  /**
+   * Escribe al agente que está leyendo, si todo sigue como se veía. El Enter va
+   * aparte, cuando el texto ya se ve en su campo: junto a él, un permiso que se
+   * abriera justo entonces lo tomaría por un «sí», y si el agente muere, el shell
+   * ejecutaría lo pegado.
+   */
+  async responder(respuesta: Respuesta): Promise<Rechazo | null> {
+    if (this.#respuesta !== null) return 'aqui-no'
+    const esta = { ajena: false }
+    this.#respuesta = esta
+    try {
+      return await this.#responder(respuesta, esta)
+    } finally {
+      this.#respuesta = null
+    }
+  }
+
+  async #responder({ seq, texto: pedido }: Respuesta, esta: { ajena: boolean }): Promise<Rechazo | null> {
+    // En la pantalla no se comprueba lo que no se ve: no se manda.
+    const texto = sinInvisibles(pedido)
+    if (texto.trim() === '') return 'aqui-no'
+    // Primero lo que falte por dibujar: cuenta lo que hay, no lo que había.
+    await this.#dibujar()
+    await this.#asentar()
+    if (seq !== this.#atencion.seq) return 'cambio'
+    const agente = await this.#quienLeeYa()
+    await this.#dibujar()
+    if (seq !== this.#atencion.seq) return 'cambio'
+    // `!` cambia el campo de Claude y de Codex al de órdenes para el shell.
+    if (texto.trimStart().startsWith('!')) return 'aqui-no'
+    if (agente === null || esta.ajena || !this.#admite(agente, leerPantalla(this.#buffer.pantalla()).campo)) {
+      return 'aqui-no'
+    }
+    const seVe = () => seVeEscrito(this.#buffer.pantalla(), texto)
+    // Ya no la misma `seq`: Codex deja de decir «terminó» al recibir el pegado.
+    const sigueIgual = () => this.#alive && !esta.ajena && admiteTexto(this.#atencion, agente)
+    this.#pty.write(comoPegado(texto))
+    if (await this.#hasta(seVe, PLAZO_ECO_MS, sigueIgual)) {
+      const sigue = (await this.#quienLeeYa()) === agente
+      // Tiempo para que asome lo que haya provocado el propio texto: un permiso tomaría el Enter por un «sí».
+      await new Promise((resolve) => setTimeout(resolve, REPOSO_ANTES_DE_ENTER_MS))
+      await this.#dibujar()
+      if (sigue && sigueIgual() && seVe()) {
+        this.#pty.write('\r')
+        this.recibirSenal({ tipo: 'visto', seq: this.#atencion.seq })
+        return null
+      }
+    }
+    return (await this.#retirar(texto, agente, esta)) ? 'cambio' : 'no-llego'
+  }
+
+  /** Borra lo pegado si sigue en el campo del mismo agente, letra a letra: en un diálogo no hace nada. */
+  async #retirar(texto: string, agente: string, esta: { ajena: boolean }): Promise<boolean> {
+    const esSeguro = () =>
+      this.#alive && !esta.ajena && this.#atencion.state !== 'needs-you' && seVeEscrito(this.#buffer.pantalla(), texto)
+    if (!esSeguro() || (await this.#quienLeeYa()) !== agente || !esSeguro()) return false
+    this.#pty.write('\x7f'.repeat(Array.from(texto).length))
+    return this.#hasta(
+      () => leerPantalla(this.#buffer.pantalla()).campo === 'vacio',
+      PLAZO_BORRAR_MS,
+      () => this.#alive,
+    )
+  }
+
+  async #hasta(ocurre: () => boolean, plazo: number, mientras: () => boolean): Promise<boolean> {
+    const fin = performance.now() + plazo
+    do {
+      await new Promise((resolve) => setTimeout(resolve, ENTRE_DIBUJOS_MS))
+      await this.#dibujar()
+      if (!mientras()) return false
+      if (ocurre()) return true
+    } while (performance.now() < fin)
+    return false
+  }
+
+  #admite(agente: string, campo: Lectura['campo']): boolean {
+    return (
+      campo === 'vacio' &&
+      admiteTexto(this.#atencion, agente) &&
+      this.#enEspera === null &&
+      this.#buffer.pantalla().pegaEntreCorchetes &&
+      !esDeSoloLectura(homedir(), this.#options.cwd, this.#options.command)
+    )
+  }
+
+  #dibujar(): Promise<void> {
+    return new Promise((resolve, reject) => {
+      // Una terminal cerrada entretanto ya no dibuja; a una atrasada sí se la espera: lo que falta puede ser un permiso.
+      const vigia = setInterval(() => {
+        if (this.#alive) return
+        clearInterval(vigia)
+        resolve()
+      }, PLAZO_BORRAR_MS)
+      try {
+        this.#buffer.write('', () => {
+          clearInterval(vigia)
+          resolve()
+        })
+      } catch (error) {
+        clearInterval(vigia)
+        reject(error instanceof Error ? error : new Error(String(error)))
+      }
+    })
+  }
+
+  /** Trabajando, una CLI se redibuja diez veces por segundo; a mitad de un dibujo, su cursor no está en su campo. */
+  async #asentar(): Promise<void> {
+    if (this.#atencion.state === 'needs-you' || leerPantalla(this.#buffer.pantalla()).campo !== null) return
+    await new Promise((resolve) => setTimeout(resolve, ENTRE_DIBUJOS_MS))
+    await this.#dibujar()
+  }
+
+  #quienLeeYa(): Promise<string | null> {
+    this.#lector = null
+    return this.#quienLee()
+  }
+
+  #quienLee(): Promise<string | null> {
+    const { tty } = this.#pty
+    if (tty === null || !this.#alive) return Promise.resolve(null)
+    const ahora = performance.now()
+    if (this.#lector === null || ahora - this.#lector.cuando >= VIGENCIA_LECTOR_MS) {
+      this.#lector = { cuando: ahora, agente: agenteLeyendo(tty) }
+    }
+    return this.#lector.agente
+  }
+
   onAtencion(callback: () => void): () => void {
     this.#atencionListeners.add(callback)
     return () => this.#atencionListeners.delete(callback)
@@ -336,8 +551,12 @@ export class Session {
 
   write(data: string | Uint8Array): void {
     if (esRespuestaAConsulta(data)) return this.#pty.responder(data)
+    // Ganar o perder el foco no es escribir.
+    const esFoco = data.length === 3 && ['\x1b[I', '\x1b[O'].some((foco) => empiezaPor(data, foco))
+    if (this.#respuesta !== null && !esFoco) this.#respuesta.ajena = true
     if (data.length > 0 && !esRespuestaAutomatica(data)) {
-      this.recibirSenal({ tipo: 'entrada', clase: claseDeEntrada(data) })
+      const clase = claseDeEntrada(data)
+      this.recibirSenal({ tipo: 'entrada', clase })
     }
     if (this.#enEspera !== null) {
       if (this.#options.command === null && this.#enEspera.inicial !== null && data.length > 0 && !esControl(data)) {
@@ -398,6 +617,8 @@ export class Session {
 
   dispose(): void {
     this.#descartarEspera()
+    if (this.#mirada !== null) clearTimeout(this.#mirada)
+    this.#alive = false
     this.#pty.kill()
     this.#buffer.dispose()
     this.#outputListeners.clear()

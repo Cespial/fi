@@ -1,4 +1,4 @@
-import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readFile, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { expect, type ElectronApplication, type Page, test } from '@playwright/test'
 import {
@@ -70,7 +70,7 @@ const avisos = (electronApp: ElectronApplication): Promise<Aviso[]> =>
   electronApp.evaluate(() => (globalThis as ConAvisos).avisosE2E.map(({ datos }) => datos))
 
 async function abrir(opciones: LaunchEstacionOptions = {}): Promise<EstacionE2E> {
-  const estacion = await launchEstacion({ provider: 'fake', config: CONFIG, ...opciones })
+  const estacion = await launchEstacion({ config: CONFIG, ...opciones })
   await mkdir(join(estacion.projectRoot, 'app'), { recursive: true })
   await simularAvisos(estacion.electronApp)
   await listo(estacion)
@@ -299,12 +299,85 @@ test('un archivo lleno de consultas a la terminal no corta la conexión con el d
     await writeFile(join(projectRoot, 'consultas'), '\x1b[6n\x1b[c'.repeat(40_000))
     await page.evaluate(() => {
       const { estacion } = window as unknown as { estacion: { onStatus: (cb: (estado: string) => void) => void } }
-      estacion.onStatus((estado) => document.body.setAttribute('data-conexion', estado))
+      estacion.onStatus((estado) => {
+        if (estado !== 'connected') document.body.setAttribute('data-corte', estado)
+      })
     })
-    // Sin eco y en crudo: que lo contestado no acabe tecleado en el prompt.
-    await ejecutar(page, 'stty raw -echo; cat consultas; stty sane; echo fin-$((1+1))')
+    // Sin eco, en crudo y leyendo lo que se conteste: tecleado en el prompt, sacaría el final de la pantalla.
+    await writeFile(
+      join(projectRoot, 'leer'),
+      'use IO::Select; my $s = IO::Select->new(*STDIN);\nwhile ($s->can_read(2)) { sysread STDIN, my $b, 65536 or last }\n',
+    )
+    await ejecutar(page, 'stty raw -echo; cat consultas; perl leer; stty sane; echo fin-$((1+1))')
     await expect(pantalla(page)).toContainText('fin-2', { timeout: 30_000 })
-    await expect(page.locator('body')).not.toHaveAttribute('data-conexion')
+    await expect(page.locator('body')).not.toHaveAttribute('data-corte')
+  } finally {
+    await estacion.close()
+  }
+})
+
+test('⌘W no pregunta en un prompt vacío; con algo escrito, corriendo o en segundo plano, sí', async () => {
+  const estacion = await abrir()
+  const { page } = estacion
+  const dialogo = page.getByRole('dialog', { name: 'Terminar proceso' })
+  try {
+    await ejecutar(page, 'echo queda-$((1+1))')
+    await expect(pantalla(page)).toContainText('queda-2')
+    await menu(estacion, 'nueva-terminal')
+    await expect(filas(page)).toHaveCount(2)
+    await expect(pantalla(page)).toContainText('%')
+    for (const [orden, visto] of [
+      ['sleep 30 &', /\[1\] \d+/],
+      ['kill %1; sleep 31', 'sleep 31'],
+    ] as const) {
+      await ejecutar(page, orden)
+      await expect(pantalla(page)).toContainText(visto)
+      await page.waitForTimeout(300)
+      await menu(estacion, 'matar')
+      await expect(dialogo).toBeVisible()
+      await dialogo.getByRole('button', { name: 'Cancelar' }).click()
+      await expect(teclado(page)).toBeFocused()
+    }
+    await menu(estacion, 'matar')
+    await dialogo.getByRole('button', { name: 'Terminar proceso' }).click()
+    await expect(filas(page)).toHaveCount(1)
+    // La que queda ya corrió algo; a medias pregunta y, tras ⌃C, está vacía.
+    await expect(teclado(page)).toBeFocused()
+    await page.keyboard.type('git push')
+    await menu(estacion, 'matar')
+    await expect(dialogo).toBeVisible()
+    await dialogo.getByRole('button', { name: 'Cancelar' }).click()
+    await expect(teclado(page)).toBeFocused()
+    await page.keyboard.press('Control+C')
+    await page.waitForTimeout(300)
+    await menu(estacion, 'matar')
+    await expect(filas(page)).toHaveCount(0)
+    await expect(dialogo).toHaveCount(0)
+  } finally {
+    await estacion.close()
+  }
+})
+
+test('un enlace que dice una dirección y lleva a otra enseña la de verdad en el pie', async () => {
+  const estacion = await abrir()
+  const { page } = estacion
+  try {
+    const enlazar = (destino: string, dice: string) => `\\e]8;;${destino}\\a${dice}\\e]8;;\\a\\n`
+    const lineas =
+      enlazar('https://malo.example/x', 'https://banco.example') + enlazar('https://fi.example/', 'fi.example')
+    await ejecutar(page, `clear; printf '${lineas}'; echo listo`)
+    await expect(pantalla(page)).toContainText('listo')
+    const caja = (await page.locator(`${PANEL} .xterm-screen`).boundingBox())!
+    const filas = await page.locator(`${PANEL} .xterm-accessibility-tree > [role=listitem]`).count()
+    const sobre = (fila: number) => page.mouse.move(caja.x + 30, caja.y + (caja.height / filas) * (fila + 0.5))
+    await sobre(0)
+    await expect(barra(page)).toContainText('https://malo.example/x')
+    await sobre(1)
+    await expect(barra(page)).not.toContainText('example')
+    await sobre(0)
+    await expect(barra(page)).toContainText('https://malo.example/x')
+    await sobre(8)
+    await expect(barra(page)).not.toContainText('example')
   } finally {
     await estacion.close()
   }
@@ -321,9 +394,11 @@ test('teclado: un clic en la interfaz no se lo quita a la terminal', async () =>
     await page.locator('.sidebar').click({ position: { x: 100, y: 500 } })
     await expect(teclado(page)).toBeFocused()
     // Cancelar el diálogo también lo devuelve.
+    await page.keyboard.type('algo')
     await menu(estacion, 'matar')
     await page.getByRole('dialog').getByRole('button', { name: 'Cancelar' }).click()
     await expect(teclado(page)).toBeFocused()
+    await page.keyboard.press('Control+C')
     await page.getByRole('button', { name: 'Ocultar barra lateral' }).click()
     await ejecutar(page, 'echo aqui-$((1+1))')
     await expect(pantalla(page)).toContainText('aqui-2')
@@ -402,7 +477,8 @@ test('bucle: se confirma, falla, corrige, queda en verde y avisa', async () => {
 })
 
 test('reinicio: reabre las terminales con el comando escrito y sin ejecutar', async () => {
-  let estacion = await abrir()
+  // El agente es una envoltura, como `cca`: para reanudar se llama a `claude`, no a ella.
+  let estacion = await abrir({ zshrc: 'PATH="$HOME/bin:$PATH"\n' })
   const { projectRoot } = estacion
   try {
     // Hace de Claude: avisa por el hook con su conversación y espera.
@@ -417,6 +493,8 @@ read linea
 `,
     )
     await chmod(guion, 0o755)
+    await mkdir(join(projectRoot, 'bin'))
+    await symlink(guion, join(projectRoot, 'bin/claude'))
     const ejecuciones = async () => (await readFile(join(projectRoot, 'ejecuciones'), 'utf8')).trim().split('\n')
 
     await ejecutar(estacion.page, 'cd app')
@@ -545,6 +623,7 @@ test('el daemon muere mientras se teclea: el siguiente Enter no ejecuta el agent
     expect(await ejecuciones()).toHaveLength(1)
 
     await menu(estacion, 'paleta')
+    await expect(paleta(page).getByRole('combobox')).toBeFocused()
     await page.keyboard.type('reanudar agentes')
     await page.keyboard.press('Enter')
     await expect(paleta(page).getByRole('option', { name: 'Reanudar 1 agente' })).toBeVisible()
@@ -594,6 +673,7 @@ test('informe de arranque: ⌘P se lo da al agente una vez; con ⌥↵ y en la s
     await chmod(falso, 0o755)
 
     await menu(estacion, 'proyectos')
+    await expect(paleta(page).getByRole('combobox')).toBeFocused()
     await page.keyboard.press('Enter')
     await expect(paleta(page).getByRole('option', { name: 'agente, ~/falso · con informe' })).toBeVisible()
     await expect(paleta(page).locator('.franja-pie')).toHaveText('↵ abrir⌘↵ al lado⌥↵ sin informe← volver')

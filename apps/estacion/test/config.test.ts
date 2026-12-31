@@ -51,6 +51,20 @@ describe('fusionar', () => {
     expect(fusionar({ fontSize: 13.7 }).fontSize).toBe(14)
   })
 
+  it('lee la carpeta de encargos; una que no vale se dice, y de un archivo ajeno no se toma', () => {
+    expect(fusionar({}).encargos).toBeNull()
+    expect(fusionar({ encargos: null })).toEqual(CONFIG_POR_DEFECTO)
+    expect(fusionar({ encargos: '~/Mi unidad/encargos' })).toMatchObject({
+      encargos: '~/Mi unidad/encargos',
+      avisos: [],
+    })
+    for (const mala of ['', 'encargos', '/', '~', '~/../otro', '~/a\nb', 7]) {
+      const { encargos, avisos } = fusionar({ encargos: mala })
+      expect([encargos, avisos]).toEqual([null, ['«encargos» no es una carpeta válida.']])
+    }
+    expect(fusionar({ encargos: '~/encargos' }, 'ajeno')).toMatchObject({ encargos: null, avisos: ['ajeno'] })
+  })
+
   it('lee el dictado y descarta lo que no vale', () => {
     expect(fusionar({ dictado: { idioma: 'es-US', correcciones: { trivia: 'Tribai' } } }).dictado).toEqual({
       idioma: 'es-US',
@@ -77,10 +91,8 @@ describe('fusionar', () => {
     expect(fusionar({ tema: 1 }).tema).toBe('oscuro')
   })
 
-  it('el chat propio solo se enciende con un booleano', () => {
-    expect(CONFIG_POR_DEFECTO.chatPropio).toBe(false)
-    expect(fusionar({ chatPropio: true }).chatPropio).toBe(true)
-    expect(fusionar({ chatPropio: 'true' }).chatPropio).toBe(false)
+  it('la opción del chat que hubo se ignora sin avisar', () => {
+    expect(fusionar({ chatPropio: true })).toEqual(CONFIG_POR_DEFECTO)
   })
 })
 

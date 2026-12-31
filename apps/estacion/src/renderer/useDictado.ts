@@ -4,12 +4,19 @@ import { escribirDictado, retenerEntrada, soltarEntrada } from './insertar-dicta
 import { escucharTeclaDictado, type ControlDictado } from './tecla-dictado.js'
 import { enfocarTerminal, tecladoEnTerminal } from './teclado-terminal.js'
 
+/** Delante del id de una fila de la mesa, o del encargo que se escribe en ⌘P: lo dictado va a su campo, no a una terminal. */
+export const DE_LA_MESA = 'mesa:'
+/** El campo con el teclado que admite dictado, si lo hay. */
+const campoDictable = () => document.activeElement?.getAttribute('data-dictado') ?? null
+
 interface Contexto {
-  /** La terminal del panel con foco; `null` con un chat delante o sin conexión. */
+  /** La terminal del panel con foco; `null` si no hay o sin conexión. */
   terminal: string | null
   rama: string | null
   /** Sigue abierta y admite lo que se le escriba. */
   admite: (sesion: string) => boolean
+  /** Si era para otro agente, lo lleva a la mesa y no se escribe ahí. */
+  dirigir: (texto: string, sesion: string) => boolean
   /** Se va a escribir en ella. */
   alEscribir: (sesion: string) => void
   avisarEnBarra: (texto: string) => void
@@ -18,7 +25,7 @@ interface Contexto {
 
 export interface Dictando {
   id: number
-  /** Donde empezó: ahí se escribe, esté el foco donde esté. */
+  /** Donde empezó, una terminal o una fila de la mesa: ahí se escribe, esté el foco donde esté. */
   sesion: string
   modo: 'mantenido' | 'libre' | 'terminando'
   desde: number
@@ -29,6 +36,10 @@ export interface Dictando {
   firme: string
   provisional: string
 }
+
+/** Lo escrito en un campo y, detrás, lo que se va entendiendo. */
+export const conParcial = (texto: string, { firme, provisional }: Dictando): string =>
+  [texto.trimEnd(), firme, provisional].filter(Boolean).join(' ')
 
 /** Un dictado que no tenía dónde escribirse. */
 export interface DictadoConservado {
@@ -69,18 +80,20 @@ export function useDictado(contexto: Contexto) {
   const control = useMemo<ControlDictado>(
     () => ({
       modo: () => enCurso.current?.modo ?? null,
-      // Ni con la franja o un diálogo abiertos, ni escribiendo en un campo de fi.
+      // Ni con otra franja o un diálogo abiertos, ni escribiendo en otro campo de fi.
       puede: () =>
-        document.querySelector('dialog[open]') === null &&
-        (tecladoEnTerminal() || document.activeElement === document.body),
+        campoDictable() !== null ||
+        (document.querySelector('dialog[open]') === null &&
+          (tecladoEnTerminal() || document.activeElement === document.body)),
       empezar: (manosLibres) => {
         const { terminal, rama } = actual.current
-        if (terminal === null || enCurso.current !== null) return
+        const sesion = campoDictable() ?? terminal
+        if (sesion === null || enCurso.current !== null) return
         const id = ++ultimoId.current
         const modo = manosLibres ? 'libre' : 'mantenido'
         cambiar({
           id,
-          sesion: terminal,
+          sesion,
           modo,
           desde: performance.now(),
           soloConservar: false,
@@ -129,6 +142,19 @@ export function useDictado(contexto: Contexto) {
     }
   }, [])
 
+  /** Lo deja escrito en esa terminal o campo y, si ya no se puede, ofrece copiarlo. */
+  const escribir = useCallback((texto: string, sesion: string) => {
+    const { admite, alEscribir } = actual.current
+    const enCampo = sesion.startsWith(DE_LA_MESA)
+    if (enCampo || admite(sesion)) {
+      if (!enCampo) alEscribir(sesion)
+      // El espacio separa este dictado del siguiente.
+      if (escribirDictado(sesion, `${texto} `)) return
+    }
+    const porque = enCampo ? 'El campo donde dictabas se cerró' : 'La terminal donde dictabas ya no admite texto'
+    setConservado({ texto, porque })
+  }, [])
+
   useEffect(() => (disponible ? escucharTeclaDictado(control) : undefined), [control, disponible])
 
   useEffect(
@@ -136,7 +162,7 @@ export function useDictado(contexto: Contexto) {
       window.estacion.onDictado((evento) => {
         const este = enCurso.current
         if (este === null || este.id !== evento.id) return
-        const { admite, alEscribir, avisarEnBarra, fallar } = actual.current
+        const { avisarEnBarra, dirigir, fallar } = actual.current
         if (evento.t === 'escuchando') return cambiar({ ...este, escuchando: true })
         if (evento.t === 'parcial') {
           return cambiar({ ...este, firme: evento.firme, provisional: evento.provisional })
@@ -147,22 +173,17 @@ export function useDictado(contexto: Contexto) {
           if (este.soloConservar) {
             return setConservado({ texto: evento.texto, porque: 'Saliste de fi mientras dictabas' })
           }
-          let escrito = false
-          if (admite(este.sesion)) {
-            alEscribir(este.sesion)
-            // El espacio separa este dictado del siguiente.
-            escrito = escribirDictado(este.sesion, `${evento.texto} `)
-          }
-          soltarEntrada(este.sesion)
-          if (escrito) return
-          return setConservado({ texto: evento.texto, porque: 'La terminal donde dictabas ya no admite texto' })
+          const enCampo = este.sesion.startsWith(DE_LA_MESA)
+          const dirigido = !enCampo && dirigir(evento.texto, este.sesion)
+          if (!dirigido) escribir(evento.texto, este.sesion)
+          return soltarEntrada(este.sesion, dirigido)
         }
         soltarEntrada(este.sesion)
         if (evento.motivo === 'permiso-dado') return avisarEnBarra('micrófono permitido · mantén ⌘ derecha y habla')
         if (evento.texto !== '') setConservado({ texto: evento.texto, porque: 'El dictado se interrumpió' })
         else fallar('Dictado', MENSAJES[evento.motivo])
       }),
-    [cambiar],
+    [cambiar, escribir],
   )
 
   // Al quitarse la franja el foco se queda en ninguna parte.
@@ -171,6 +192,8 @@ export function useDictado(contexto: Contexto) {
   return {
     dictando,
     conservado,
+    conservar: setConservado,
+    escribir,
     olvidarConservado: useCallback(() => setConservado(null), []),
     /** Manos libres, desde ⌘K; `null` = no se puede. */
     dictar: disponible && dictando === null && contexto.terminal !== null ? () => control.empezar(true) : null,

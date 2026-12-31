@@ -50,9 +50,8 @@
     "benchmark:run": "npm run build:daemon && node scripts/benchmark-estacion.mjs",
     "benchmark:compare": "node scripts/compare-benchmarks.mjs",
     "benchmark": "npm run benchmark:run && npm run benchmark:compare",
-    "canary:providers": "npm run canary:providers:real",
-    "canary:providers:packaged": "node scripts/canary-packaged-providers.mjs",
-    "canary:providers:real": "vitest run packages/daemon/test/provider-canary.test.ts"
+    "medir:terminal": "npm run build && playwright test --config apps/estacion/e2e/medidas/playwright.config.ts",
+    "medir:terminal:comparar": "npm run medir:terminal && node scripts/compare-benchmarks.mjs benchmarks/baselines/terminal-macos-arm64.json dist/benchmarks/terminal.json"
   },
   "devDependencies": {
     "@cyclonedx/cyclonedx-npm": "6.0.1",

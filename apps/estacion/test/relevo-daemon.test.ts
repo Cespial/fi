@@ -10,7 +10,6 @@ type Escucha = (valor: never) => void
 const falso = vi.hoisted(() => ({
   respuestas: [] as Array<{
     sesiones?: unknown[]
-    chats?: unknown[]
     rutinas?: Array<{ corriendo: boolean }>
     antes?: () => unknown
   }>,
@@ -35,17 +34,14 @@ vi.mock('@estacion/client', () => ({
       for (const cb of [...(this.escuchas.get(canal) ?? [])]) cb(valor as never)
     }
     onSessions = this.suscribir('sessions')
-    onChats = this.suscribir('chats')
     onRoutines = this.suscribir('rutinas')
     hasCapability = () => falso.respuestas[0]?.rutinas !== undefined
     onStatus = this.suscribir('status')
     onError = this.suscribir('error')
-    list = () => undefined
-    chatList = () => {
-      const { sesiones, chats, rutinas, antes } = falso.respuestas.shift() ?? {}
+    list = () => {
+      const { sesiones, rutinas, antes } = falso.respuestas.shift() ?? {}
       void Promise.resolve(antes?.()).then(() => {
         if (sesiones) this.emitir('sessions', sesiones)
-        if (chats) this.emitir('chats', chats)
         if (rutinas) this.emitir('rutinas', { rutinas, bandeja: [] })
       })
     }
@@ -54,7 +50,7 @@ vi.mock('@estacion/client', () => ({
 
 import { cerrarDaemon } from '../src/main/relevo-daemon.js'
 
-const LIBRE = { sesiones: [] as Array<{ alive: boolean }>, chats: [{ estado: 'waiting' }] }
+const LIBRE = { sesiones: [] as Array<{ alive: boolean }> }
 const SI_LIBRE = { aunqueEsteOcupado: false }
 
 let carpeta: string
@@ -115,9 +111,7 @@ describe.skipIf(process.platform !== 'darwin')('cerrar el daemon anterior', () =
   test.each([
     ['una terminal viva', { ...LIBRE, sesiones: [{ alive: true }] }],
     ['una terminal terminada sin cerrar', { ...LIBRE, sesiones: [{ alive: false }] }],
-    ['un turno en curso', { ...LIBRE, chats: [{ estado: 'working' }] }],
     ['una rutina corriendo', { ...LIBRE, rutinas: [{ corriendo: false }, { corriendo: true }] }],
-    ['un turno que espera aprobación', { ...LIBRE, chats: [{ estado: 'needs-approval' }] }],
   ])('con %s no lo toca', async (_caso, respuesta) => {
     const daemon = await levantar()
     falso.respuestas = [respuesta]
@@ -156,7 +150,7 @@ describe.skipIf(process.platform !== 'darwin')('cerrar el daemon anterior', () =
     falso.respuestas = [{ sesiones: [], antes: () => falso.clientes.at(-1)!.emitir('error', new Error('lista rota')) }]
     await expect(cerrarDaemon(socket, '/otra/termd.mjs', SI_LIBRE)).resolves.toBe('dudoso')
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    falso.respuestas = [{ sesiones: [] }]
+    falso.respuestas = [{}]
     const sinRespuesta = cerrarDaemon(socket, '/otra/termd.mjs', SI_LIBRE)
     await vi.advanceTimersByTimeAsync(5_000)
     vi.useRealTimers()

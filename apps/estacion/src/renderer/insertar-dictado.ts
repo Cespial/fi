@@ -59,12 +59,13 @@ export function retenerEntrada(sessionId: string): void {
   retenidas.set(sessionId, { salidas: [], tope: setTimeout(() => soltarEntrada(sessionId), RETENER_MS) })
 }
 
-export function soltarEntrada(sessionId: string): void {
+/** `descartar`: lo dictado se fue a otra parte, y un Enter suelto enviaría lo que hubiera escrito. */
+export function soltarEntrada(sessionId: string, descartar = false): void {
   const retenida = retenidas.get(sessionId)
   if (retenida === undefined) return
   retenidas.delete(sessionId)
   clearTimeout(retenida.tope)
-  for (const salir of retenida.salidas) salir()
+  if (!descartar) for (const salir of retenida.salidas) salir()
 }
 
 /** Deja salir lo tecleado: ya, o detrás del dictado que esa terminal está esperando. */

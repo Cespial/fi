@@ -55,7 +55,6 @@ const hex = (cadena: string) => Buffer.from(cadena).toString('hex')
 
 async function abrir(): Promise<EstacionE2E> {
   const estacion = await launchEstacion({
-    provider: 'fake',
     zshrc: "PS1='%% '\n",
     config: CONFIG,
     dictado: AUXILIAR,
@@ -186,6 +185,7 @@ test('doble toque: manos libres; se escribe donde empezó aunque se cambie de te
 
     // También desde ⌘K.
     await menu(estacion, 'paleta')
+    await expect(page.getByRole('combobox')).toBeFocused()
     await page.keyboard.type('dictar')
     await page.keyboard.press('Enter')
     await expect(franja(page)).toBeVisible()

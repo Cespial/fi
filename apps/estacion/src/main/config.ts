@@ -7,9 +7,11 @@ import {
   avisoDeDesconfianza,
   esArchivoRegular,
   fusionarEjecutables,
+  MAX_AVISOS,
 } from '@estacion/protocol/proyectos'
 import { acotarFuente, CONFIG_POR_DEFECTO, esTema, type Config } from '../shared/config-tipos.js'
 import { fusionarDictado } from '../shared/dictado.js'
+import { esCarpetaDeEncargos } from '../shared/encargos.js'
 
 export { CONFIG_POR_DEFECTO, type Config }
 
@@ -44,9 +46,14 @@ export function fusionar(crudo: unknown, aviso: string | null = null): Config {
   }
   if (esTema(entrada.tema)) config.tema = entrada.tema
   if (typeof entrada.color === 'boolean') config.color = entrada.color
-  if (typeof entrada.chatPropio === 'boolean') config.chatPropio = entrada.chatPropio
   // Sus correcciones cambian lo que se escribe en una terminal.
   if (aviso === null) config.dictado = fusionarDictado(entrada.dictado)
+  const { encargos = null } = entrada
+  if (encargos !== null) {
+    if (aviso !== null) config.avisos = [aviso]
+    else if (esCarpetaDeEncargos(encargos)) config.encargos = encargos
+    else config.avisos = ['«encargos» no es una carpeta válida.', ...config.avisos].slice(0, MAX_AVISOS)
+  }
   return config
 }
 

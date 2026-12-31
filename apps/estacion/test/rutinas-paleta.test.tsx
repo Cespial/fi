@@ -8,21 +8,19 @@ vi.mock('../src/renderer/TerminalView.js', () => ({
   TerminalView: ({ sessionId }: { sessionId: string }) => <div data-testid={sessionId} className="terminal-host" />,
 }))
 
-import type { EntradaBandeja, RutinaVista } from '@estacion/protocol'
+import type { RutinaVista } from '@estacion/protocol'
 import { App } from '../src/renderer/App.js'
 import { publicarAtencion } from '../src/renderer/atencion-store.js'
 import { hace, textoDeRutina } from '../src/renderer/filas-rutinas.js'
-import { CONFIG_POR_DEFECTO } from '../src/shared/config-tipos.js'
-import { atencion } from './helpers/atencion.js'
 import { createStation, session, SESSION_A, SESSION_B } from './helpers/estacion-falsa.js'
-import { entradaBandeja, rutinaVista } from './helpers/rutinas.js'
+import { rutinaVista } from './helpers/rutinas.js'
 
 const MIN = 60_000
 const AHORA = Date.now()
 let station: ReturnType<typeof createStation>
 
 const emitir = (canal: string, ...args: unknown[]) => act(() => station.emit(canal, ...args))
-const llegan = (rutinas: RutinaVista[], bandeja: EntradaBandeja[] = []) => emitir('rutinas', { rutinas, bandeja })
+const llegan = (rutinas: RutinaVista[]) => emitir('rutinas', { rutinas, bandeja: [] })
 const campo = () => screen.getByRole('combobox')
 const tecla = (key: string, resto: object = {}) => fireEvent.keyDown(campo(), { key, ...resto })
 const opciones = () => screen.queryAllByRole('option').map((opcion) => opcion.getAttribute('aria-label'))
@@ -56,7 +54,7 @@ afterEach(() => {
 describe('en reposo no hay nada', () => {
   it('ni en la barra ni en ⌘K, también con un daemon que no tiene rutinas', () => {
     emitir('menu', 'paleta')
-    expect(opciones().join()).not.toMatch(/Rutinas|Bandeja/)
+    expect(opciones().join()).not.toMatch(/Rutinas/)
     expect(barra()).not.toHaveTextContent('pendiente')
   })
 
@@ -64,7 +62,6 @@ describe('en reposo no hay nada', () => {
     llegan([rutinaVista({ activa: true })])
     emitir('menu', 'paleta')
     expect(opciones()).toContain('Rutinas…')
-    expect(opciones().join()).not.toContain('Bandeja')
     expect(barra()).not.toHaveTextContent('pendiente')
   })
 })
@@ -188,90 +185,5 @@ describe('Rutinas…', () => {
       'hace 2 h',
       'ayer',
     ])
-  })
-})
-
-describe('bandeja', () => {
-  it('el pie cuenta lo de las rutinas y lleva a la lista, de lo más antiguo a lo más nuevo', () => {
-    llegan(
-      [rutinaVista({ activa: true })],
-      [
-        entradaBandeja({ cuando: AHORA - 5 * MIN }),
-        entradaBandeja({
-          id: '00000000000000e2',
-          tipo: 'cambio',
-          nombre: 'Otra',
-          cuando: AHORA - 9 * MIN,
-          registro: null,
-        }),
-      ],
-    )
-    emitir('atencion', [
-      atencion({ id: SESSION_B, state: 'needs-you', source: 'hook', reason: 'permission', since: AHORA - 7 * MIN }),
-    ])
-    emitir('config', { ...CONFIG_POR_DEFECTO, avisos: ['Proyecto 1: falta «id».'] })
-    expect(barra()).toHaveTextContent('2 pendientes')
-    fireEvent.click(screen.getByRole('button', { name: '2 pendientes' }))
-    expect(opciones().map((nombre) => nombre!.split(',')[0])).toEqual([
-      'Gobia · Otra',
-      expect.any(String),
-      'Gobia · Runner',
-      'config.json',
-    ])
-    expect(opciones()[1]).toMatch(/te necesita, hace 7 min$/)
-    expect(opciones()[2]).toBe('Gobia · Runner, Está frenado., hace 5 min')
-    elegir(/te necesita/)
-    expect(screen.getByTestId(SESSION_B)).toBeInTheDocument()
-  })
-
-  it('↵ abre el informe en una terminal, lo da por visto y no relanza nada', () => {
-    const entrada = entradaBandeja({ registro: "/Users/test/mi 'casa'/informe.txt" })
-    llegan([rutinaVista()], [entrada])
-    abrir(/^Bandeja \(1\)…/)
-    tecla('Enter')
-    expect(station.api.create).toHaveBeenLastCalledWith(
-      expect.objectContaining({ command: "less '/Users/test/mi '\\''casa'\\''/informe.txt'" }),
-    )
-    expect(station.api.bandejaVista).toHaveBeenCalledExactlyOnceWith(entrada.id)
-    expect(station.api.correrRutina).not.toHaveBeenCalled()
-  })
-
-  it('⌫ la da por vista sin cerrar; mantenida no sigue, y escribiendo borra letras', () => {
-    const [una, otra] = [entradaBandeja(), entradaBandeja({ id: '00000000000000e2', cuando: 2_000 })]
-    llegan([], [una, otra])
-    abrir(/^Bandeja/)
-    fireEvent.change(campo(), { target: { value: 'run' } })
-    tecla('Backspace')
-    fireEvent.change(campo(), { target: { value: '' } })
-    expect(station.api.bandejaVista).not.toHaveBeenCalled()
-    tecla('Backspace')
-    tecla('Backspace', { repeat: true })
-    expect(station.api.bandejaVista).toHaveBeenCalledExactlyOnceWith(una.id)
-    llegan([], [otra])
-    fireEvent.click(screen.getByRole('button', { name: '⌫ visto' }))
-    expect(station.api.bandejaVista).toHaveBeenLastCalledWith(otra.id)
-    llegan([], [])
-    expect(screen.getByText('Nada pendiente')).toBeInTheDocument()
-  })
-
-  it('una definición que cambió lleva a Rutinas y sigue pendiente', () => {
-    llegan([rutinaVista()], [entradaBandeja({ tipo: 'cambio', registro: null })])
-    abrir(/^Bandeja/)
-    tecla('Enter')
-    expect(screen.getByRole('dialog', { name: 'Rutinas' })).toBeInTheDocument()
-    expect(station.api.bandejaVista).not.toHaveBeenCalled()
-  })
-
-  it('el aviso de macOS la abre, y otro aviso no la cierra', () => {
-    llegan([], [entradaBandeja()])
-    emitir('menu', 'bandeja')
-    emitir('menu', 'bandeja')
-    expect(screen.getByRole('dialog', { name: 'Bandeja' })).toBeInTheDocument()
-  })
-
-  it('sin conexión se vacía', () => {
-    llegan([], [entradaBandeja()])
-    emitir('rutinas', null)
-    expect(barra()).not.toHaveTextContent('pendiente')
   })
 })

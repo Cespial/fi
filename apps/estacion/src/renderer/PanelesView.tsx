@@ -25,8 +25,6 @@ export interface PropsPaneles {
   disposicion: Disposicion
   /** Sesiones cuya `TerminalView` sigue montada (`siguientesMontadas`); incluye las visibles. */
   montadas: readonly string[]
-  /** Hay un chat o un borrador delante: el árbol se conserva, sin nada visible ni con foco. */
-  oculto: boolean
   /** Sesiones a las que fi no envía teclas. */
   soloLectura: ReadonlySet<string>
   /** Sesiones cuyas teclas se descartan por ahora; se pregunta con cada una. */
@@ -35,6 +33,7 @@ export interface PropsPaneles {
   fontFamily: string
   copiarAlSeleccionar: boolean
   onCopiarSalida?: (salida: SalidaPedida) => void
+  onEnlace?: (destino: string | null) => void
   /** Clic en un panel, arrastre o doble clic en un divisor. */
   onCambiar: (siguiente: Disposicion) => void
 }
@@ -53,7 +52,7 @@ const enPorcentaje = ({ x, y, ancho, alto }: Caja): CSSProperties => ({
  * `key = sessionId`, dentro de una caja que se posiciona. Anidarlas como el
  * árbol las remontaría al dividir, y remontar pierde las marcas.
  */
-export function PanelesView({ disposicion, montadas, oculto, soloLectura, onCambiar, ...terminal }: PropsPaneles) {
+export function PanelesView({ disposicion, montadas, soloLectura, onCambiar, ...terminal }: PropsPaneles) {
   const lienzoRef = useRef<HTMLDivElement>(null)
   // Un arrastre dura muchos renders y el árbol puede cambiar a mitad (un
   // proceso que termina): cada paso parte de lo último, no de lo que había al empezar.
@@ -70,7 +69,7 @@ export function PanelesView({ disposicion, montadas, oculto, soloLectura, onCamb
 
   const hojas = cajas(disposicion)
   return (
-    <div className="paneles" ref={lienzoRef} hidden={oculto || hojas.length === 0}>
+    <div className="paneles" ref={lienzoRef} hidden={hojas.length === 0}>
       {/* Orden fijo, no el de uso: React reordenaría moviendo nodos, y un nodo
           que se mueve pierde el foco y su scroll. */}
       {[...montadas].sort().map((sesion) => {
@@ -96,8 +95,8 @@ export function PanelesView({ disposicion, montadas, oculto, soloLectura, onCamb
             <TerminalView
               {...terminal}
               sessionId={sesion}
-              visible={hoja !== undefined && !oculto}
-              conFoco={conFoco && !oculto}
+              visible={hoja !== undefined}
+              conFoco={conFoco}
               soloLectura={soloLectura.has(sesion)}
               medida={hoja && `${hoja.caja.ancho}×${hoja.caja.alto}`}
             />

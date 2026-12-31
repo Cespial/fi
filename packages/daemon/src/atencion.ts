@@ -32,6 +32,8 @@ export type Senal =
   | SenalPty
   /** Llegó por el socket de señales con el token de la sesión. `agente` acompaña a `inicio` y a `salida`. */
   | { tipo: 'evento'; evento: EventoSenal; agente: SessionAttention['agentSession'] }
+  /** Un menú de los que Codex abre sin decirlo: está en la pantalla, o ya no. */
+  | { tipo: 'menu'; visible: boolean }
   | { tipo: 'entrada'; clase: ClaseDeEntrada }
   | { tipo: 'muerte'; exit: number }
   | { tipo: 'visto'; seq: number }
@@ -46,6 +48,8 @@ export interface EstadoAtencion extends SessionAttention {
    * haya, BEL, OSC 9 y OSC 9;4 no cuentan.
    */
   programa: ResumenPrograma | null
+  /** Te necesita por un menú que se ve en la pantalla: solo deja de hacerlo cuando desaparece. */
+  menu: boolean
 }
 
 export function atencionInicial(id: string, ahora: number): EstadoAtencion {
@@ -62,18 +66,21 @@ export function atencionInicial(id: string, ahora: number): EstadoAtencion {
     conHooks: false,
     comandoDesde: null,
     programa: null,
+    menu: false,
   }
 }
 
 export function atencionPublica(estado: EstadoAtencion): SessionAttention {
-  const { conHooks: _conHooks, comandoDesde: _comandoDesde, programa: _programa, ...publica } = estado
+  const { conHooks: _conHooks, comandoDesde: _comandoDesde, programa: _programa, menu: _menu, ...publica } = estado
   return publica
 }
 
 type Transicion = Pick<EstadoAtencion, 'state' | 'source'> &
-  Partial<Pick<EstadoAtencion, 'reason' | 'exitCode' | 'agentSession' | 'conHooks' | 'comandoDesde' | 'programa'>>
+  Partial<
+    Pick<EstadoAtencion, 'reason' | 'exitCode' | 'agentSession' | 'conHooks' | 'comandoDesde' | 'programa' | 'menu'>
+  >
 
-const LIMPIO = { conHooks: false, agentSession: null, comandoDesde: null, programa: null } as const
+const LIMPIO = { conHooks: false, agentSession: null, comandoDesde: null, programa: null, menu: false } as const
 
 /**
  * Repetir lo que ya se sabe no es una transición: devuelve el mismo objeto, y
@@ -82,7 +89,7 @@ const LIMPIO = { conHooks: false, agentSession: null, comandoDesde: null, progra
 function pasar(estado: EstadoAtencion, ahora: number, cambio: Transicion): EstadoAtencion {
   // Cuando habla un hook, lo que el programa dijera por el PTY deja de contar.
   const programa = cambio.source === 'hook' ? null : estado.programa
-  const nuevo = { ...estado, reason: null, exitCode: null, programa, ...cambio }
+  const nuevo = { ...estado, reason: null, exitCode: null, programa, menu: false, ...cambio }
   const claves = [
     'state',
     'source',
@@ -92,6 +99,7 @@ function pasar(estado: EstadoAtencion, ahora: number, cambio: Transicion): Estad
     'conHooks',
     'comandoDesde',
     'programa',
+    'menu',
   ] as const
   // Un segundo permiso después de haber visto el primero sí es noticia.
   const yaVisto = estado.seen && nuevo.state === 'needs-you'
@@ -142,7 +150,8 @@ function aplicarMarca(
   }
   if (abierto) return terminarComando(estado, ahora, estado.comandoDesde, senal.marca === 'D' ? senal.exit : null)
   // Hay prompt y ningún comando: si algo figuraba trabajando, o un programa esperando, ya no.
-  const enMarcha = estado.state === 'busy' || (estado.programa !== null && estado.state === 'needs-you')
+  const enMarcha =
+    estado.state === 'busy' || ((estado.programa !== null || estado.menu) && estado.state === 'needs-you')
   if (senal.marca === 'A' && (estado.state === 'unknown' || enMarcha)) {
     return pasar(estado, ahora, { state: 'idle', source: 'mark', programa: null })
   }
@@ -222,7 +231,9 @@ function aplicarPrograma(estado: EstadoAtencion, resumen: ResumenPrograma | null
 export function aplicarSenal(estado: EstadoAtencion, senal: Senal, ahora: number): EstadoAtencion {
   // El trabajo que afirma un hook (también el del bucle) manda sobre lo que diga el PTY.
   // Y lo que el programa declara de sí mismo, sobre un pitido suyo.
-  const mandaOtro = estado.conHooks || (estado.state === 'busy' && estado.source === 'hook') || estado.programa !== null
+  const loDijoOtro =
+    estado.conHooks || (estado.state === 'busy' && estado.source === 'hook') || estado.programa !== null
+  const mandaOtro = loDijoOtro || estado.menu
   switch (senal.tipo) {
     case 'marca':
       return aplicarMarca(estado, senal, ahora)
@@ -263,7 +274,13 @@ export function aplicarSenal(estado: EstadoAtencion, senal: Senal, ahora: number
           return pasar(estado, ahora, { state: 'busy', source: 'sequence' })
         }
       }
+    case 'menu':
+      if (!senal.visible) return estado.menu ? pasar(estado, ahora, segunComando(estado)) : estado
+      if (loDijoOtro) return estado
+      return pasar(estado, ahora, { state: 'needs-you', source: 'sequence', reason: 'waiting', menu: true })
     case 'entrada':
+      // Moverse por él no es contestarlo.
+      if (estado.menu) return estado
       // Claude no avisa cuando lo interrumpen: no se sabe qué hace hasta que vuelva a decir algo.
       if (senal.clase === 'corte' && estado.conHooks && (estado.state === 'busy' || estado.state === 'needs-you')) {
         return pasar(estado, ahora, { state: 'unknown', source: 'none', programa: null })
@@ -281,7 +298,7 @@ export function aplicarSenal(estado: EstadoAtencion, senal: Senal, ahora: number
         return { ...estado, state: 'idle', reason: null, exitCode: null, since: ahora, seen: true }
       }
       // Lo que pide un BEL se atiende mirando; un bloqueo declarado sigue hasta responderlo.
-      if (estado.state === 'needs-you' && estado.source === 'sequence' && estado.programa === null) {
+      if (estado.state === 'needs-you' && estado.source === 'sequence' && estado.programa === null && !estado.menu) {
         return { ...estado, ...segunComando(estado), reason: null, since: ahora, seen: true }
       }
       return { ...estado, seen: true }

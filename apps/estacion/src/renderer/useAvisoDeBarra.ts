@@ -18,10 +18,12 @@ export interface AvisoDeBarra {
 export function useAvisoDeBarra() {
   // Un objeto: repetir el mismo texto vuelve a contar desde cero.
   const [actual, setActual] = useState<AvisoDeBarra | null>(null)
-  const avisarEnBarra = useCallback(
-    (texto: string) => setActual((previo) => (previo?.error ? previo : { texto, error: false })),
-    [],
-  )
+  /** Devuelve cómo retirarlo antes de tiempo, si sigue siendo el que se ve. */
+  const avisarEnBarra = useCallback((texto: string) => {
+    const nuevo = { texto, error: false }
+    setActual((previo) => (previo?.error ? previo : nuevo))
+    return () => setActual((ahora) => (ahora === nuevo ? null : ahora))
+  }, [])
   const fallar = useCallback((contexto: string, error: unknown) => {
     const mensaje = typeof error === 'string' ? error : mensajeErrorEstacion(error)
     setActual({ texto: `${contexto}: ${mensaje}`, error: true })

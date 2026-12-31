@@ -1,13 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
-  MAX_CHAT_LIST_TOTAL_ITEMS,
   MAX_PTY_COLUMNS,
   MAX_PTY_ROWS,
   MAX_PTY_SNAPSHOT_BYTES,
   MAX_SESSION_LIST_TOTAL_BYTES,
   MAX_SESSION_LIST_TOTAL_ITEMS,
-  MAX_TRANSCRIPT_PAGE_EVENTS,
-  unknownApprovalContext,
 } from '@estacion/protocol'
 import {
   crearErrorEstacion,
@@ -56,43 +53,12 @@ describe('validarIpcDesdeRenderer', () => {
     expect(validarIpcDesdeRenderer('estacion:list', [true])).toBe(false)
     expect(validarIpcDesdeRenderer('estacion:accessibility-support-enabled', [])).toBe(true)
     expect(validarIpcDesdeRenderer('estacion:accessibility-support-enabled', [true])).toBe(false)
-    expect(validarIpcDesdeRenderer('estacion:elegir-directorio', [])).toBe(true)
-    expect(validarIpcDesdeRenderer('estacion:elegir-directorio', ['/tmp'])).toBe(false)
+    expect(validarIpcDesdeRenderer('estacion:menu-fila', [ID])).toBe(true)
+    expect(validarIpcDesdeRenderer('estacion:menu-fila', ['terminal', ID])).toBe(false)
     for (const canal of ['estacion:actualizacion-pendiente', 'estacion:actualizacion-terminar']) {
       expect(validarIpcDesdeRenderer(canal, [])).toBe(true)
       expect(validarIpcDesdeRenderer(canal, [true])).toBe(false)
     }
-    expect(validarIpcDesdeRenderer('estacion:legacy-quarantine-summary', [])).toBe(true)
-    expect(validarIpcDesdeRenderer('estacion:legacy-quarantine-purge', [])).toBe(true)
-    expect(validarIpcDesdeRenderer('estacion:legacy-quarantine-purge', ['raw'])).toBe(false)
-    expect(validarIpcDesdeRenderer('estacion:chat-create', ['/tmp', 'hola', 'claude-agent-sdk', 'managed-safe'])).toBe(
-      true,
-    )
-    expect(
-      validarIpcDesdeRenderer('estacion:chat-create', [
-        '/tmp',
-        'hola',
-        'claude-agent-sdk',
-        'managed-safe',
-        { baseCommit: 'a'.repeat(40), revision: 'b'.repeat(64) },
-      ]),
-    ).toBe(true)
-    expect(
-      validarIpcDesdeRenderer('estacion:chat-create', ['/tmp', 'hola', 'claude-agent-sdk', 'managed-safe', true]),
-    ).toBe(false)
-    expect(validarIpcDesdeRenderer('estacion:worktree-source-inspect', ['/tmp'])).toBe(true)
-    expect(validarIpcDesdeRenderer('estacion:worktree-source-inspect', ['../tmp'])).toBe(false)
-    expect(validarIpcDesdeRenderer('estacion:worktree-source-init', ['/tmp'])).toBe(true)
-    expect(validarIpcDesdeRenderer('estacion:worktree-source-init', ['../tmp'])).toBe(false)
-    expect(validarIpcDesdeRenderer('estacion:worktree-diff', [ID])).toBe(true)
-    expect(validarIpcDesdeRenderer('estacion:worktree-diff', ['../chat'])).toBe(false)
-    expect(validarIpcDesdeRenderer('estacion:chat-create', ['/tmp', 'hola'])).toBe(false)
-    expect(validarIpcDesdeRenderer('estacion:chat-suscribir', [ID, 0])).toBe(true)
-    expect(validarIpcDesdeRenderer('estacion:chat-suscribir', [ID, null])).toBe(true)
-    expect(validarIpcDesdeRenderer('estacion:chat-history-before', [ID, 12])).toBe(true)
-    expect(validarIpcDesdeRenderer('estacion:chat-history-before', [ID, 0])).toBe(false)
-    expect(validarIpcDesdeRenderer('estacion:chat-desuscribir', [ID])).toBe(true)
-    expect(validarIpcDesdeRenderer('estacion:chat-suscribir', [ID, -1])).toBe(false)
     expect(validarIpcDesdeRenderer('estacion:attached-ack', [ID, 1])).toBe(true)
     expect(validarIpcDesdeRenderer('estacion:output-ack', [ID, 1, 7])).toBe(true)
     expect(validarIpcDesdeRenderer('estacion:output-ack', [ID, 1, 0])).toBe(false)
@@ -183,18 +149,12 @@ describe('validarIpcDesdeRenderer', () => {
   it('rechaza canales no expuestos y tipos incorrectos', () => {
     expect(validarIpcDesdeRenderer('electron:eval', [])).toBe(false)
     expect(validarIpcDesdeRenderer('estacion:menu-contextual', ['sí'])).toBe(false)
-    expect(validarIpcDesdeRenderer('estacion:chat-aprobar', [ID, 'apr-1', 'true', null])).toBe(false)
   })
 })
 
 describe('validarIpcHaciaRenderer', () => {
   it('acepta los errores locales tipados que el cliente puede devolver por invoke', () => {
-    for (const code of [
-      'CLIENT_DISCONNECTED',
-      'REQUEST_TIMEOUT',
-      'REQUEST_OUTCOME_UNKNOWN',
-      'LEGACY_QUARANTINE_PURGE_INCOMPLETE',
-    ]) {
+    for (const code of ['CLIENT_DISCONNECTED', 'REQUEST_TIMEOUT', 'REQUEST_OUTCOME_UNKNOWN']) {
       expect(
         validarIpcHaciaRenderer('estacion:error', [
           { message: 'fallo', code, retryable: code === 'CLIENT_DISCONNECTED' },
@@ -237,115 +197,17 @@ describe('validarIpcHaciaRenderer', () => {
     expect(validarIpcHaciaRenderer('estacion:accessibility-support-changed', ['true'])).toBe(false)
     expect(validarIpcHaciaRenderer('estacion:desconocido', [])).toBe(false)
     expect(
-      validarIpcHaciaRenderer('estacion:error', [
-        { message: 'runtime ausente', code: 'RUNTIME_UNAVAILABLE', retryable: false },
-      ]),
+      validarIpcHaciaRenderer('estacion:error', [{ message: 'sin sitio', code: 'OVERLOADED', retryable: true }]),
     ).toBe(true)
     expect(validarIpcHaciaRenderer('estacion:error', [{ message: 'x', code: 'INVENTADO', retryable: false }])).toBe(
       false,
     )
   })
 
-  it('alinea los límites PTY y de chats con el protocolo 3.2', () => {
+  it('alinea los límites PTY con el protocolo', () => {
     expect(MAX_SNAPSHOT_TERMINAL).toBe(MAX_PTY_SNAPSHOT_BYTES)
     expect(validarIpcHaciaRenderer('estacion:attached', [ID, 'x'.repeat(MAX_PTY_SNAPSHOT_BYTES), 1])).toBe(true)
     expect(validarIpcHaciaRenderer('estacion:attached', [ID, 'x'.repeat(MAX_PTY_SNAPSHOT_BYTES + 1), 1])).toBe(false)
-
-    const base = {
-      id: ID,
-      runtimeId: 'claude-agent-sdk',
-      profile: 'native-compat',
-      sourceCwd: '/tmp',
-      cwd: '/tmp',
-      worktree: null,
-      titulo: 'chat',
-      name: null,
-      ultimoMensaje: '',
-      estado: 'waiting',
-      createdAt: 1,
-      ultimaActividad: 1,
-      sessionId: null,
-    }
-    const chats = Array.from({ length: 4_097 }, (_, index) => ({
-      ...base,
-      id: index.toString(16).padStart(16, '0'),
-    }))
-    expect(MAX_CHAT_LIST_TOTAL_ITEMS).toBeGreaterThanOrEqual(chats.length)
-    expect(validarIpcHaciaRenderer('estacion:chats', [chats])).toBe(true)
-  })
-
-  it('valida la variante completa de cada evento de chat', () => {
-    expect(validarIpcHaciaRenderer('estacion:chat-event', [ID, { t: 'texto-final', texto: 'listo' }, 1])).toBe(true)
-    expect(validarIpcHaciaRenderer('estacion:chat-event', [ID, { t: 'texto-parcial', delta: 'li' }, null])).toBe(true)
-    expect(validarIpcHaciaRenderer('estacion:chat-event', [ID, { t: 'texto-parcial', delta: 'li' }, 1])).toBe(false)
-    expect(validarIpcHaciaRenderer('estacion:chat-event', [ID, { t: 'texto-final', texto: 'listo' }, null])).toBe(false)
-    expect(validarIpcHaciaRenderer('estacion:chat-event', [ID, { t: 'texto-final', texto: 42 }, 1])).toBe(false)
-    expect(validarIpcHaciaRenderer('estacion:chat-event', [ID, { t: 'evento-inventado', texto: 'x' }, 1])).toBe(false)
-    expect(validarIpcHaciaRenderer('estacion:chat-event', [ID, { t: 'turno-completo', costoUsd: -1 }, 1])).toBe(false)
-    const approval = {
-      t: 'pide-aprobacion',
-      id: 'approval-1',
-      herramientaId: 'tool-1',
-      titulo: 'Ejecutar',
-      descripcion: '',
-      detalle: 'npm test',
-      contexto: unknownApprovalContext('Bash'),
-      alcance: 'once',
-    }
-    expect(validarIpcHaciaRenderer('estacion:chat-event', [ID, approval, 2])).toBe(true)
-    const withoutContext: Record<string, unknown> = { ...approval }
-    delete withoutContext.contexto
-    expect(validarIpcHaciaRenderer('estacion:chat-event', [ID, withoutContext, 2])).toBe(false)
-    expect(
-      validarIpcHaciaRenderer('estacion:chat-event', [
-        ID,
-        {
-          ...approval,
-          contexto: {
-            ...approval.contexto,
-            cambiosEntorno: [{ nombre: 'API_TOKEN', accion: 'set', valor: 'secreto' }],
-          },
-        },
-        2,
-      ]),
-    ).toBe(false)
-    expect(validarIpcHaciaRenderer('estacion:chat-transcript-error', [ID, 'replay demasiado grande'])).toBe(true)
-    expect(validarIpcHaciaRenderer('estacion:chat-transcript-error', ['../../otro', 'falló'])).toBe(false)
-  })
-
-  it('mantiene cada transcript IPC dentro de una página y mide UTF-8 real', () => {
-    const events = Array.from({ length: MAX_TRANSCRIPT_PAGE_EVENTS }, (_, index) => ({
-      t: 'texto-final' as const,
-      texto: `evento-${index}`,
-    }))
-    expect(validarIpcHaciaRenderer('estacion:chat-transcript', [ID, events, 0, events.length, false])).toBe(true)
-    expect(
-      validarIpcHaciaRenderer('estacion:chat-transcript', [
-        ID,
-        [...events, { t: 'texto-final', texto: 'extra' }],
-        0,
-        events.length + 1,
-        false,
-      ]),
-    ).toBe(false)
-    expect(
-      validarIpcHaciaRenderer('estacion:chat-transcript', [
-        ID,
-        [{ t: 'texto-final', texto: '😀'.repeat(120_000) }],
-        0,
-        1,
-        false,
-      ]),
-    ).toBe(true)
-    expect(
-      validarIpcHaciaRenderer('estacion:chat-transcript', [
-        ID,
-        [{ t: 'texto-final', texto: '😀'.repeat(131_071) }],
-        0,
-        1,
-        false,
-      ]),
-    ).toBe(false)
   })
 
   it('valida los estados de atención y admite null', () => {
@@ -390,7 +252,7 @@ describe('validarIpcHaciaRenderer', () => {
     const agente = CONFIG_POR_DEFECTO.agentes[0]!
 
     expect(valida({})).toBe(true)
-    expect(valida({ tema: 'claro', chatPropio: true })).toBe(true)
+    expect(valida({ tema: 'claro', color: true })).toBe(true)
     expect(valida({ agentes: [{ ...agente, argumentos: ['--x'], flagModelo: null, modelos: ['m'] }] })).toBe(true)
 
     const proyecto = { id: 'gobia', nombre: 'Gobia', carpeta: '~/gobia', procesos: [], bucles: [] }
@@ -404,39 +266,12 @@ describe('validarIpcHaciaRenderer', () => {
     expect(valida({ agentes: [{ ...agente, integracion: 'otra' }] })).toBe(false)
     expect(valida({ tema: 'sepia' })).toBe(false)
     expect(valida({ dictado: { idioma: 'x', vocabulario: [], correcciones: {} } })).toBe(false)
-    expect(valida({ chatPropio: 1 })).toBe(false)
+    expect(valida({ color: 1 })).toBe(false)
     expect(valida({ agentes: undefined })).toBe(false)
     expect(valida({ agentes: [] })).toBe(false)
     expect(valida({ agentes: [agente, agente] })).toBe(false)
     expect(valida({ agentes: [{ ...agente, comando: 'claude\nid' }] })).toBe(false)
     expect(valida({ agentes: [{ id: 'a', nombre: 'A', comando: 'a' }] })).toBe(false)
     expect(valida({ agentes: Array.from({ length: 17 }, (_, i) => ({ ...agente, id: `a${i}` })) })).toBe(false)
-  })
-
-  it('exige el binding de runtime, perfil y workspace en ChatInfo', () => {
-    const chat = {
-      id: ID,
-      runtimeId: 'claude-agent-sdk',
-      profile: 'managed-safe',
-      sourceCwd: '/tmp/proyecto',
-      cwd: '/tmp/worktree',
-      worktree: {
-        repositoryRoot: '/tmp/proyecto',
-        path: '/tmp/worktree',
-        branch: 'estacion/chat',
-        baseCommit: 'a'.repeat(40),
-        includedTrackedChanges: false,
-      },
-      titulo: 'chat',
-      name: null,
-      ultimoMensaje: '',
-      estado: 'waiting',
-      createdAt: 1,
-      ultimaActividad: 1,
-      sessionId: null,
-    }
-    expect(validarIpcHaciaRenderer('estacion:chats', [[chat]])).toBe(true)
-    expect(validarIpcHaciaRenderer('estacion:chats', [[{ ...chat, profile: 'bypass' }]])).toBe(false)
-    expect(validarIpcHaciaRenderer('estacion:chats', [[{ ...chat, sourceCwd: '../escape' }]])).toBe(false)
   })
 })

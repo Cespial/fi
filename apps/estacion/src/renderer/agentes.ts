@@ -1,4 +1,4 @@
-import { argumentosDeApertura } from '@estacion/protocol/proyectos'
+import { argumentosDeApertura, esRemoto } from '@estacion/protocol/proyectos'
 import type { AgenteConfig, IntegracionAgente } from '../shared/config-tipos.js'
 
 export interface Lanzamiento {
@@ -27,6 +27,26 @@ export function citar(parte: string): string {
 export function comandoDeAgente(agente: AgenteConfig, modelo: string | null): string {
   const deModelo = modelo !== null && agente.flagModelo !== null ? [agente.flagModelo, modelo] : []
   return [agente.comando, ...argumentosDeApertura(agente), ...deModelo].map(citar).join(' ')
+}
+
+/**
+ * La línea que reanuda una conversación. Vive en la carpeta de datos de su
+ * cuenta (`configDir`; `null` = la de siempre) y una envoltura del agente
+ * (`cca auto`) puede elegir otra, donde no está: la línea configurada solo se
+ * usa si llama a la CLI directamente.
+ */
+export function lineaParaReanudar(
+  cli: 'claude' | 'codex',
+  agente: AgenteConfig | undefined,
+  ref: string,
+  configDir: string | null,
+): string {
+  const directo = agente?.comando.split('/').at(-1) === cli
+  const remoto = agente !== undefined && esRemoto(agente) ? ' --remote-control' : ''
+  const base = directo ? comandoDeAgente(agente, null) : `${cli}${remoto}`
+  const variable = cli === 'claude' ? 'CLAUDE_CONFIG_DIR' : 'CODEX_HOME'
+  const donde = configDir === null ? '' : `${variable}=${citar(configDir)} `
+  return `${donde}${base} ${cli === 'claude' ? '--resume' : 'resume'} ${ref}`
 }
 
 /** Si `command` es la línea de ese agente, también en su forma anterior. */

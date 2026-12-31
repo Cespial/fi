@@ -8,15 +8,15 @@ const CUERPOS: Record<EntradaBandeja['tipo'], string | null> = {
   atencion: 'Hay algo que revisar.',
   errores: 'No terminó bien.',
   cuota: 'Llegó a su límite de uso.',
-  // Lo acaba de hacer quien editó el archivo: basta la bandeja.
+  // Lo acaba de hacer quien editó el archivo: basta la mesa.
   cambio: null,
 }
 
-/** Un aviso de macOS por cada entrada que llega a la bandeja con la ventana abierta. Devuelve cómo soltarlo. */
+/** Un aviso de macOS por cada entrada que llega a la mesa con la ventana abierta. Devuelve cómo soltarlo. */
 export function conectarAvisosDeRutinas(
   window: BrowserWindow,
   client: DaemonClient,
-  abrirBandeja: () => void,
+  abrirMesa: () => void,
 ): () => void {
   const desde = Date.now()
   const decididas = new Set<string>()
@@ -38,7 +38,7 @@ export function conectarAvisosDeRutinas(
         if (window.isMinimized()) window.restore()
         window.show()
         window.focus()
-        abrirBandeja()
+        abrirMesa()
       })
       aviso.show()
     }

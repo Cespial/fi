@@ -40,7 +40,8 @@ export function leerGuardado(ruta: string): Guardado {
   }
 }
 
-export function guardar(ruta: string, guardado: Guardado): void {
+/** Entero o nada: nadie lo lee a medias. */
+export function guardar(ruta: string, guardado: object): void {
   const temporal = `${ruta}.${process.pid}.tmp`
   writeFileSync(temporal, JSON.stringify(guardado), { mode: 0o600 })
   renameSync(temporal, ruta)

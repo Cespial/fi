@@ -1,6 +1,10 @@
 # ADR-0004: persistencia y borrado
 
-Estado: aceptado.
+Estado: retirada.
+
+> **Retirada el 30-dic-2026.** fi ya no tiene chat propio: los agentes corren con su CLI en una terminal, con sus
+> permisos. fi ya no abre, migra ni borra la base de chats. Lo que hubiera sigue en el disco, sin
+> tocar: `<userData>/chats` y `~/.termd/chats`.
 
 Estado de implementación: parcial y fail-closed. SQLite v7, WAL, migraciones,
 permisos privados, approvals, bindings, workspaces, audit y las tablas

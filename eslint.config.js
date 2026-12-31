@@ -86,7 +86,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ['packages/protocol/src/{atencion,chat,messages,proyectos,runtime,version}.ts'],
+    files: ['packages/protocol/src/{atencion,messages,proyectos,version}.ts'],
     rules: {
       'no-restricted-imports': [
         'error',
