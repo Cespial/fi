@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -26,6 +26,14 @@ export default function prepararElectron(): void {
   if (EJECUTABLE !== undefined) prepararDeFondo(dirname(instalador))
 }
 
+function leer(ruta: string): string | null {
+  try {
+    return readFileSync(ruta, 'utf8')
+  } catch {
+    return null
+  }
+}
+
 /**
  * macOS activa una app al abrirla, antes de que corra su código, y eso le quita
  * el foco a quien trabaja en este Mac. Una copia (clon de APFS: no ocupa) con
@@ -36,7 +44,7 @@ function prepararDeFondo(electron: string): void {
   // El sufijo cambia cuando cambia lo que se le hace a la copia.
   const version = `${readFileSync(join(electron, 'dist/version'), 'utf8').trim()} con nombre`
   const lista = join(COPIA, 'version')
-  if (existsSync(lista) && readFileSync(lista, 'utf8') === version) return
+  if (leer(lista) === version) return
   rmSync(COPIA, { recursive: true, force: true })
   mkdirSync(dirname(COPIA), { recursive: true })
   const app = join(COPIA, 'Electron.app')
