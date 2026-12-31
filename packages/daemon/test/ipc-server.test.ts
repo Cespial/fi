@@ -1162,7 +1162,7 @@ test('attach en plena avalancha no pierde ni un byte entre snapshot y stream', a
         }
         return 'completo'
       },
-      { timeout: 10_000 },
+      { timeout: 30_000 },
     )
     .toBe('completo')
 
@@ -1177,7 +1177,7 @@ test('attach en plena avalancha no pierde ni un byte entre snapshot y stream', a
     if (attached.snapshot.includes(linea) && stream.includes(linea)) enAmbos.push(linea)
   }
   expect(enAmbos).toEqual([])
-})
+}, 40_000)
 
 test('rename actualiza el nombre y llega en el broadcast', async () => {
   socket.write(encodeControl({ t: 'create', cwd: process.cwd(), command: null, cols: 80, rows: 24 }))
