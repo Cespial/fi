@@ -19,9 +19,12 @@ const contexto = (cambios: Partial<ContextoComandos> = {}): ContextoComandos => 
   puedeDividir: true,
   ampliado: false,
   hayAtencion: false,
+  pendientes: 0,
+  rutinas: 0,
   reanudables: 0,
   reanudarAgente: null,
   terminarActualizacion: null,
+  dictar: null,
   ordenChats: 'recencia',
   hayChats: false,
   puedeRevisarDiff: false,
@@ -29,6 +32,8 @@ const contexto = (cambios: Partial<ContextoComandos> = {}): ContextoComandos => 
   abrirSelectorAgentes: vi.fn(),
   abrirSelectorProyectos: vi.fn(),
   abrirReanudar: vi.fn(),
+  abrirBandeja: vi.fn(),
+  abrirRutinas: vi.fn(),
   revisarDiff: vi.fn(),
   cambiarOrdenChats: vi.fn(),
   ...cambios,
@@ -44,6 +49,21 @@ const aLaVista = (ctx: ContextoComandos) =>
     .map(({ titulo }) => titulo)
 
 describe('construirComandos', () => {
+  it('la bandeja y las rutinas, solo si hay', () => {
+    const ctx = contexto({ pendientes: 2, rutinas: 1 })
+    expect(aLaVista(ctx).slice(0, 5)).toEqual([
+      'Abrir agente…',
+      'Proyectos…',
+      'Bandeja (2)…',
+      'Rutinas…',
+      'Nueva terminal',
+    ])
+    por(ctx, 'Bandeja (2)…').ejecutar()
+    por(ctx, 'Rutinas…').ejecutar()
+    expect(ctx.abrirBandeja).toHaveBeenCalledOnce()
+    expect(ctx.abrirRutinas).toHaveBeenCalledOnce()
+  })
+
   it('en reposo, la lista corta y en su orden', () => {
     expect(aLaVista(contexto())).toEqual([
       'Abrir agente…',
@@ -83,6 +103,14 @@ describe('construirComandos', () => {
     ])
     expect(aLaVista(contexto({ paneles: 2, ampliado: true, puedeDividir: false }))).toContain('Restaurar paneles')
     expect(aLaVista(contexto({ puedeDividir: false }))).not.toContain('Dividir abajo')
+  })
+
+  it('«Dictar», solo donde se puede dictar', () => {
+    const dictar = vi.fn()
+    por(contexto({ dictar }), 'Dictar').ejecutar()
+    expect(dictar).toHaveBeenCalledOnce()
+    expect(aLaVista(contexto({ dictar, conectado: false }))).not.toContain('Dictar')
+    expect(aLaVista(contexto({ dictar, seleccion: null }))).not.toContain('Dictar')
   })
 
   it('no ofrece lo que no se puede: sin conexión o sin terminal', () => {

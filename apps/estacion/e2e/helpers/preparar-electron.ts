@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -33,21 +33,26 @@ export default function prepararElectron(): void {
  * `LSUIElement` no basta: también toma el foco. `sin-molestar.cjs` las hace invisibles.
  */
 function prepararDeFondo(electron: string): void {
-  const version = readFileSync(join(electron, 'dist/version'), 'utf8')
+  // El sufijo cambia cuando cambia lo que se le hace a la copia.
+  const version = `${readFileSync(join(electron, 'dist/version'), 'utf8').trim()} con nombre`
   const lista = join(COPIA, 'version')
   if (existsSync(lista) && readFileSync(lista, 'utf8') === version) return
   rmSync(COPIA, { recursive: true, force: true })
   mkdirSync(dirname(COPIA), { recursive: true })
   const app = join(COPIA, 'Electron.app')
+  const plist = join(app, 'Contents/Info.plist')
   for (const [orden, ...argumentos] of [
     ['/bin/mkdir', COPIA],
     ['/bin/cp', '-cR', join(electron, 'dist/Electron.app'), app],
-    ['/usr/bin/plutil', '-replace', 'LSBackgroundOnly', '-bool', 'true', join(app, 'Contents/Info.plist')],
+    ['/usr/bin/plutil', '-replace', 'LSBackgroundOnly', '-bool', 'true', plist],
+    // Si macOS llega a nombrarla (un permiso, el Monitor de Actividad), que se sepa qué es.
+    ['/usr/bin/plutil', '-replace', 'CFBundleName', '-string', 'fi (pruebas)', plist],
+    ['/usr/bin/plutil', '-replace', 'CFBundleDisplayName', '-string', 'fi (pruebas)', plist],
     ['/usr/bin/codesign', '--force', '--sign', '-', app],
-    // La última: si algo falla antes, la próxima vez se empieza de nuevo.
-    ['/bin/cp', join(electron, 'dist/version'), lista],
   ] as const) {
     const { status, stderr } = spawnSync(orden, argumentos, { encoding: 'utf8' })
     if (status !== 0) throw new Error(`no se pudo preparar el Electron de fondo: ${stderr}`)
   }
+  // Lo último: si algo falla antes, la próxima vez se empieza de nuevo.
+  writeFileSync(lista, version)
 }

@@ -12,6 +12,8 @@ const stage = resolve(dist, 'mac-arm64')
 const app = resolve(stage, 'fi.app')
 const entitlements = resolve(root, 'apps/estacion/build/entitlements.mac.plist')
 const inheritedEntitlements = resolve(root, 'apps/estacion/build/entitlements.mac.inherit.plist')
+const dictadoEntitlements = resolve(root, 'apps/estacion/build/entitlements.dictado.plist')
+const dictado = resolve(app, 'Contents/Resources/dictado/fi-dictado')
 const MACH_O_MAGICS = new Set([
   'feedface',
   'feedfacf',
@@ -232,7 +234,8 @@ if (!machOFiles.includes(resolve(app, 'Contents/MacOS/fi'))) {
 }
 for (const file of machOFiles.sort((left, right) => right.length - left.length)) {
   await assertArm64(file)
-  await sign(file, inheritedEntitlements)
+  // El único que abre el micrófono, y sin las excepciones que necesita Electron.
+  await sign(file, file === dictado ? dictadoEntitlements : inheritedEntitlements)
 }
 for (const bundle of bundles.sort((left, right) => right.split(sep).length - left.split(sep).length)) {
   await sign(bundle, inheritedEntitlements)

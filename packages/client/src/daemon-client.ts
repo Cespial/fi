@@ -23,6 +23,7 @@ import {
   type ChatHistoryPage,
   type ChatInfo,
   type ClientCommand,
+  type EstadoRutinas,
   type ExecutionProfile,
   type LegacyOrphanQuarantineSummary,
   type ProtocolErrorCode,
@@ -565,6 +566,7 @@ export class DaemonClient {
 
   #sessionsListeners = new Set<(sessions: SessionInfo[]) => void>()
   #attentionListeners = new Set<(states: SessionAttention[]) => void>()
+  #routinesListeners = new Set<(estado: EstadoRutinas) => void>()
   #attachedListeners = new Set<(id: string, snapshot: string) => void>()
   #outputListeners = new Set<(id: string, data: Uint8Array) => void>()
   #statusListeners = new Set<(status: ConnectionStatus) => void>()
@@ -741,6 +743,20 @@ export class DaemonClient {
   /** Marca como visto el estado `seq` de una terminal. Sin `session-attention` no hay nada que marcar. */
   attentionSeen(id: string, seq: number): void {
     if (this.hasCapability('session-attention')) this.#send({ t: 'attention-seen', id, seq })
+  }
+  /** Activa la rutina con la definición de esa huella; `null` la pausa. */
+  async routineSet(proyecto: string, rutina: string, huella: string | null): Promise<void> {
+    this.#requireCapability('routines')
+    await this.#request({ t: 'routine-set', proyecto, rutina, huella })
+  }
+  /** La corre una vez, ya. Resuelve cuando empieza; lo que diga llega por `onRoutines`. */
+  async routineRun(proyecto: string, rutina: string, huella: string): Promise<void> {
+    this.#requireCapability('routines')
+    await this.#request({ t: 'routine-run', proyecto, rutina, huella })
+  }
+  /** Quita de la bandeja una entrada de rutina. */
+  inboxSeen(id: string): void {
+    if (this.hasCapability('routines')) this.#send({ t: 'inbox-seen', id })
   }
   /** Lo negociado con el daemon de esta conexión; `false` mientras no haya una. */
   hasCapability(capability: ProtocolCapability): boolean {
@@ -1048,6 +1064,11 @@ export class DaemonClient {
     this.#attentionListeners.add(cb)
     return () => this.#attentionListeners.delete(cb)
   }
+  /** Rutinas y bandeja, enteras, en cada cambio. Nunca avisa si el daemon no negoció `routines`. */
+  onRoutines(cb: (estado: EstadoRutinas) => void): () => void {
+    this.#routinesListeners.add(cb)
+    return () => this.#routinesListeners.delete(cb)
+  }
   onAttached(cb: (id: string, snapshot: string) => void): () => void {
     this.#attachedListeners.add(cb)
     return () => this.#attachedListeners.delete(cb)
@@ -1229,6 +1250,7 @@ export class DaemonClient {
           (capabilities.has('authoritative-ui-commands') && message.protocol.minor < 6) ||
           (capabilities.has('legacy-quarantine-maintenance') && message.protocol.minor < 7) ||
           (capabilities.has('session-attention') && message.protocol.minor < 8) ||
+          (capabilities.has('routines') && message.protocol.minor < 13) ||
           (capabilities.has('managed-worktree-review') &&
             (!capabilities.has('managed-worktrees') || !capabilities.has('agent-runtimes')))
         if (incompatible) {
@@ -1306,6 +1328,13 @@ export class DaemonClient {
         return
       }
       for (const listener of this.#attentionListeners) listener(message.states)
+    } else if (message.t === 'routines') {
+      if (!this.#daemonCapabilities.has('routines')) {
+        this.#protocolViolation(this.#socket, new Error('el daemon emitió rutinas sin negociarlas'))
+        return
+      }
+      const { rutinas, bandeja } = message
+      for (const listener of this.#routinesListeners) listener({ rutinas, bandeja })
     } else if (message.t === 'attached') {
       const lifecycle = this.#ptyLifecycles.get(message.id)
       if (lifecycle !== undefined && !lifecycle.awaitingSnapshot) {

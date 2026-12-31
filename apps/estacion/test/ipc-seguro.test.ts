@@ -20,6 +20,7 @@ import {
   validarIpcHaciaRenderer,
 } from '../src/shared/ipc-seguro.js'
 import { CONFIG_POR_DEFECTO } from '../src/shared/config-tipos.js'
+import { entradaBandeja, rutinaVista } from './helpers/rutinas.js'
 
 const ID = 'a1b2c3d4e5f60718'
 
@@ -369,6 +370,20 @@ describe('validarIpcHaciaRenderer', () => {
     expect(valida(undefined)).toBe(false)
   })
 
+  it('rutinas y bandeja: la forma exacta del protocolo, y sus topes', () => {
+    const vista = rutinaVista()
+    const entrada = entradaBandeja()
+    const valida = (...args: unknown[]) => validarIpcHaciaRenderer('estacion:rutinas', args)
+    expect(valida(null)).toBe(true)
+    expect(valida({ rutinas: [vista], bandeja: [entrada] })).toBe(true)
+    expect(valida({ rutinas: [], bandeja: [{ ...entrada, frase: 'dos\nlíneas' }] })).toBe(false)
+    expect(valida({ rutinas: [], bandeja: [{ ...entrada, registro: 'x' }] })).toBe(false)
+    expect(valida({ rutinas: Array(17).fill(vista), bandeja: [] })).toBe(false)
+    expect(valida({ rutinas: [], bandeja: Array(65).fill(entrada) })).toBe(false)
+    expect(valida({ rutinas: [] })).toBe(false)
+    expect(valida()).toBe(false)
+  })
+
   it('valida la configuración completa con los mismos límites que el archivo', () => {
     const valida = (cambios: Record<string, unknown>) =>
       validarIpcHaciaRenderer('estacion:config', [{ ...CONFIG_POR_DEFECTO, ...cambios }])
@@ -388,6 +403,7 @@ describe('validarIpcHaciaRenderer', () => {
     expect(valida({ avisos: ['a\nb'] })).toBe(false)
     expect(valida({ agentes: [{ ...agente, integracion: 'otra' }] })).toBe(false)
     expect(valida({ tema: 'sepia' })).toBe(false)
+    expect(valida({ dictado: { idioma: 'x', vocabulario: [], correcciones: {} } })).toBe(false)
     expect(valida({ chatPropio: 1 })).toBe(false)
     expect(valida({ agentes: undefined })).toBe(false)
     expect(valida({ agentes: [] })).toBe(false)

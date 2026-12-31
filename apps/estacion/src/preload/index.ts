@@ -12,6 +12,7 @@ import {
 import type {
   ChatEvent,
   ChatInfo,
+  EstadoRutinas,
   ExecutionProfile,
   RuntimeDescriptor,
   RuntimeProbe,
@@ -19,6 +20,7 @@ import type {
   SessionInfo,
 } from '@estacion/protocol'
 import type { Config } from '../shared/config-tipos.js'
+import type { EventoDictado } from '../shared/dictado.js'
 import {
   crearErrorEstacion,
   type EstacionErrorPayload,
@@ -222,6 +224,14 @@ const api = {
   /** Lista completa en cada cambio; `null` = el daemon no informa del estado de las terminales. */
   onAtencion: (cb: (estados: SessionAttention[] | null) => void) =>
     subscribe<[SessionAttention[] | null]>('estacion:atencion', cb),
+  /** Rutinas y bandeja, enteras, en cada cambio; `null` = sin conexión. Un daemon anterior no avisa nunca. */
+  onRutinas: (cb: (estado: EstadoRutinas | null) => void) => subscribe<[EstadoRutinas | null]>('estacion:rutinas', cb),
+  /** Activa la rutina con la definición de esa huella; `null` la pausa. */
+  activarRutina: (proyecto: string, rutina: string, huella: string | null): Promise<void> =>
+    invokeAuthoritativeCommand('estacion:rutina-activar', proyecto, rutina, huella),
+  correrRutina: (proyecto: string, rutina: string, huella: string): Promise<void> =>
+    invokeAuthoritativeCommand('estacion:rutina-correr', proyecto, rutina, huella),
+  bandejaVista: (id: string) => send('estacion:bandeja-vista', id),
   onAttached: (cb: (id: string, snapshot: string, generation: number) => void) =>
     subscribe<[string, string, number]>('estacion:attached', cb),
   onOutput: (cb: (id: string, generation: number, sequence: number, data: Uint8Array) => void) =>
@@ -293,6 +303,16 @@ const api = {
   },
   /** Cierra el daemon anterior, con todo lo que tenga abierto, y lanza el nuevo. */
   terminarActualizacion: (): Promise<void> => invokeAuthoritativeCommand('estacion:actualizacion-terminar'),
+  /** `false`: macOS anterior al 26, o una compilación sin el auxiliar. */
+  dictadoDisponible: async (): Promise<boolean> => (await invoke<unknown>('estacion:dictado-disponible')) === true,
+  /** `rama`: la de la terminal, para que el motor la reconozca al oírla. */
+  dictadoEmpezar: (id: number, manosLibres: boolean, rama: string | null) =>
+    send('estacion:dictado-empezar', id, manosLibres, rama),
+  /** Llega después un `final` o un `error`. */
+  dictadoTerminar: (id: number) => send('estacion:dictado-terminar', id),
+  /** No llega nada más de ese dictado. */
+  dictadoCancelar: (id: number) => send('estacion:dictado-cancelar', id),
+  onDictado: (cb: (evento: EventoDictado) => void) => subscribe<[EventoDictado]>('estacion:dictado', cb),
   elegirDirectorio: async (): Promise<string | null> => {
     const ruta = await invoke<unknown>('estacion:elegir-directorio')
     if (ruta === null) return null

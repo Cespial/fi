@@ -8,7 +8,12 @@ type Escucha = (valor: never) => void
 
 /** El daemon contesta lo que diga `respuestas`; el proceso con el socket es de verdad. */
 const falso = vi.hoisted(() => ({
-  respuestas: [] as Array<{ sesiones?: unknown[]; chats?: unknown[]; antes?: () => unknown }>,
+  respuestas: [] as Array<{
+    sesiones?: unknown[]
+    chats?: unknown[]
+    rutinas?: Array<{ corriendo: boolean }>
+    antes?: () => unknown
+  }>,
   conectar: async (): Promise<void> => undefined,
   clientes: [] as Array<{ emitir: (canal: string, valor: unknown) => void; close: () => void }>,
 }))
@@ -31,14 +36,17 @@ vi.mock('@estacion/client', () => ({
     }
     onSessions = this.suscribir('sessions')
     onChats = this.suscribir('chats')
+    onRoutines = this.suscribir('rutinas')
+    hasCapability = () => falso.respuestas[0]?.rutinas !== undefined
     onStatus = this.suscribir('status')
     onError = this.suscribir('error')
     list = () => undefined
     chatList = () => {
-      const { sesiones, chats, antes } = falso.respuestas.shift() ?? {}
+      const { sesiones, chats, rutinas, antes } = falso.respuestas.shift() ?? {}
       void Promise.resolve(antes?.()).then(() => {
         if (sesiones) this.emitir('sessions', sesiones)
         if (chats) this.emitir('chats', chats)
+        if (rutinas) this.emitir('rutinas', { rutinas, bandeja: [] })
       })
     }
   },
@@ -96,10 +104,19 @@ describe.skipIf(process.platform !== 'darwin')('cerrar el daemon anterior', () =
     expect(falso.clientes[0]!.close).toHaveBeenCalled()
   })
 
+  test('las rutinas que solo esperan no lo retienen: siguen en el daemon siguiente', async () => {
+    const daemon = await levantar()
+    const conRutinas = { ...LIBRE, rutinas: [{ corriendo: false }] }
+    falso.respuestas = [conRutinas, conRutinas]
+    await expect(cerrarDaemon(socket, '/otra/termd.mjs', SI_LIBRE)).resolves.toBe('cerrado')
+    await vi.waitFor(() => expect(daemon.exitCode).toBe(0))
+  })
+
   test.each([
     ['una terminal viva', { ...LIBRE, sesiones: [{ alive: true }] }],
     ['una terminal terminada sin cerrar', { ...LIBRE, sesiones: [{ alive: false }] }],
     ['un turno en curso', { ...LIBRE, chats: [{ estado: 'working' }] }],
+    ['una rutina corriendo', { ...LIBRE, rutinas: [{ corriendo: false }, { corriendo: true }] }],
     ['un turno que espera aprobación', { ...LIBRE, chats: [{ estado: 'needs-approval' }] }],
   ])('con %s no lo toca', async (_caso, respuesta) => {
     const daemon = await levantar()

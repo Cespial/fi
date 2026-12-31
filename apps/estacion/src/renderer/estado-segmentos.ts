@@ -35,11 +35,16 @@ export interface ContextoEstado {
   /** Las terminales que no están a la vista; ausente o `null` = el daemon no informa. */
   atencion?: OtrasTerminales | null
   onSiguienteAtencion?: () => void
+  /** Lo que dejaron las rutinas sin ver. */
+  pendientes?: number
+  onAbrirBandeja?: () => void
   /** Lo que se descartó de `config.json`; se lee entero en el `title` o con un clic. */
   avisosConfig?: readonly string[]
   onVerAvisosConfig?: () => void
   /** fi se actualizó y el daemon de antes sigue; ausente o `null` = al día. */
   onTerminarActualizacion?: (() => void) | null
+  /** El micrófono está abierto, aunque la terminal donde se escribirá no sea esta. */
+  dictando?: boolean
 }
 
 interface OtrasTerminales {
@@ -150,8 +155,18 @@ export function segmentosDeEstado(ctx: ContextoEstado): { izquierda: SegmentoEst
   const izquierda =
     ctx.terminal !== null ? segmentosDeTerminal(ctx.terminal, ctx) : ctx.chat !== null ? segmentosDeChat(ctx.chat) : []
   const derecha: SegmentoEstado[] = []
+  if (ctx.dictando) derecha.push({ id: 'dictado', texto: 'dictando', titulo: 'Esc lo cancela', principal: true })
   const otras = ctx.atencion ? segmentoOtras(ctx.atencion, ctx.onSiguienteAtencion) : null
   if (otras !== null) derecha.push(otras)
+  if (ctx.pendientes) {
+    derecha.push({
+      id: 'bandeja',
+      texto: ctx.pendientes === 1 ? '1 pendiente' : `${ctx.pendientes} pendientes`,
+      titulo: 'Abrir la bandeja',
+      principal: true,
+      ...(ctx.onAbrirBandeja && { onClick: ctx.onAbrirBandeja }),
+    })
+  }
   const avisos = ctx.avisosConfig ?? []
   if (avisos.length > 0) {
     derecha.push({

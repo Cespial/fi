@@ -16,6 +16,7 @@ import { defaultClaudeHelperEntry } from './claude-helper-client.js'
 import { CodexRuntime } from './codex-runtime.js'
 import { IpcServer } from './ipc-server.js'
 import { redactSensitiveText } from './redaction.js'
+import { Rutinas } from './rutinas/rutinas.js'
 import { iniciarSenalizacion, type Senalizacion } from './senal-server.js'
 import { SessionManager } from './session-manager.js'
 import { WorktreeManager } from './worktree-manager.js'
@@ -39,10 +40,12 @@ export interface DaemonResources {
   readonly agentHost: Pick<AgentHost, 'dispose'>
   readonly server: Pick<IpcServer, 'listen' | 'close' | 'hasClients'>
   readonly senales?: Pick<Senalizacion, 'close'>
+  readonly rutinas?: Pick<Rutinas, 'iniciar' | 'cerrar' | 'corriendo' | 'hayActivas'>
 }
 
 export interface DaemonConfiguration {
   readonly path: string
+  readonly home: string
   readonly dataDir: string
   readonly claudeConfigSource: string
   readonly claudeManagedConfig: string
@@ -146,6 +149,7 @@ export function resolveDaemonConfiguration(
   }
   return {
     path,
+    home,
     dataDir,
     claudeConfigSource,
     claudeManagedConfig,
@@ -193,7 +197,13 @@ async function createProductionResources(
       new WorktreeManager(join(configuration.dataDir, 'worktrees')),
       onFatal,
     )
-    return { manager, agentHost, chats, senales, server: new IpcServer(manager, chats) }
+    const rutinas = new Rutinas({
+      home: configuration.home,
+      carpetaDeDatos: configuration.dataDir,
+      entorno: process.env,
+      avisarFallo: (mensaje) => console.error(redactSensitiveText(mensaje)),
+    })
+    return { manager, agentHost, chats, senales, rutinas, server: new IpcServer(manager, chats, {}, rutinas) }
   } catch (error) {
     await senales.close()
     manager.disposeAll()
@@ -247,6 +257,7 @@ async function disposeFailedStart(resources: DaemonResources, lock: DaemonInstan
   const operations: Array<() => void | Promise<void>> = [
     () => resources.server.close(),
     () => resources.senales?.close(),
+    () => resources.rutinas?.cerrar(),
     () => resources.manager.disposeAll(),
     () => resources.chats.disposeAll(),
     () => resources.agentHost.dispose(),
@@ -353,6 +364,7 @@ export async function bootstrapDaemon(options: BootstrapDaemonOptions = {}): Pro
       const operations: Array<{ name: string; run: () => void | Promise<void> }> = [
         { name: 'ipc-server', run: () => resources.server.close() },
         { name: 'senales', run: () => resources.senales?.close() },
+        { name: 'rutinas', run: () => resources.rutinas?.cerrar() },
         { name: 'pty-sessions', run: () => resources.manager.disposeAll() },
         { name: 'chats', run: () => resources.chats.disposeAll() },
         { name: 'agent-runtimes', run: () => resources.agentHost.dispose() },
@@ -384,7 +396,11 @@ export async function bootstrapDaemon(options: BootstrapDaemonOptions = {}): Pro
   controller = { path, shutdown, fatal }
   const idleTimer = dependencies.setInterval(() => {
     const busy =
-      resources.server.hasClients() || resources.manager.hasLiveSessions() || resources.chats.hasActiveTurns()
+      resources.server.hasClients() ||
+      resources.manager.hasLiveSessions() ||
+      resources.chats.hasActiveTurns() ||
+      resources.rutinas?.corriendo ||
+      resources.rutinas?.hayActivas()
     if (busy) {
       idleSince = dependencies.now()
     } else if (dependencies.now() - idleSince >= timings.idleTimeoutMs) {
@@ -407,6 +423,8 @@ export async function bootstrapDaemon(options: BootstrapDaemonOptions = {}): Pro
     if (shutdownPromise === undefined) fatal('uncaughtException', error)
   })
 
+  // Con el bloqueo de instancia y el socket: dos daemons nunca planifican a la vez.
+  resources.rutinas?.iniciar()
   dependencies.log(`termd escuchando en ${path}`)
   for (const error of pendingFatalErrors) fatal('unhandledRejection', error)
   return controller

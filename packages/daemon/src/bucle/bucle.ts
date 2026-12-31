@@ -33,8 +33,7 @@ export interface Entorno {
   escribir: (datos: string | Buffer) => void
   /** Si se resaltan la φ, `✓` y `✗`. */
   colores?: boolean
-  /** Solo las pruebas los acortan. */
-  minutoMs?: number
+  /** Solo las pruebas la acortan. */
   graciaMs?: number
 }
 
@@ -210,6 +209,7 @@ class Corrida {
     anterior: FalloAnterior | null,
   ): Promise<{ fin: ResultadoProceso['fin']; fallo: Fin | null }> {
     const cola = new Cola()
+    const errores = new Cola()
     const mostrar = (datos: Buffer) => {
       cola.agregar(datos)
       this.#mostrar(datos)
@@ -226,6 +226,7 @@ class Corrida {
       `vuelta-${vuelta}-agente.log`,
       this.#bucle.minutosAgente,
       (trozo, canal) => {
+        if (canal === 'stderr') errores.agregar(trozo)
         if (estructurado && canal === 'stdout') lector.recibir(utf8.write(trozo))
         else mostrar(trozo)
       },
@@ -244,7 +245,7 @@ class Corrida {
 
     const ultimas = cola.ultimas(20, 16 * 1024)
     if (ultimas !== '') this.#decir(`Últimas líneas del agente:\n${ultimas.replace(/^/gm, '  ')}`)
-    if (lector.cuota || pareceCuota(ultimas)) {
+    if (estructurado ? lector.cuota : pareceCuota(errores.ultimas(20, 16 * 1024))) {
       const linea = '✗ el agente se detuvo; parece límite de cuota'
       return { fin, fallo: { codigo: 3, motivo: 'cuota', linea } }
     }
@@ -259,14 +260,14 @@ class Corrida {
     alRecibir: (trozo: Buffer, canal: 'stdout' | 'stderr') => void,
     entrada?: string,
   ): Promise<ResultadoProceso> {
-    const { carpeta, detener, minutoMs = 60_000, graciaMs = 5_000 } = this.#entorno
+    const { carpeta, detener, graciaMs = 5_000 } = this.#entorno
     const log = this.#registro.log(nombreDelLog)
     try {
       return await ejecutar(argv, {
         carpeta,
         entorno: this.#variables,
         ...(entrada === undefined ? {} : { entrada }),
-        limiteMs: minutos * minutoMs,
+        limiteMs: minutos * 60_000,
         graciaMs,
         detener,
         alRecibir: (trozo, canal) => {

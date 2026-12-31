@@ -591,7 +591,9 @@ test('un cliente 3.7 negocia 3.7 y no ve nada de la atención', async () => {
   await new Promise<void>((resolve) => legacy.once('connect', resolve))
   const initialize = initializeMessage('minor-37-init', TEST_TOKEN)
   // El enum de capabilities de un cliente 3.7 es cerrado: una de más tumbaría su handshake.
-  const de37 = initialize.capabilities.filter((capability) => capability !== 'session-attention')
+  const de37 = initialize.capabilities.filter(
+    (capability) => capability !== 'session-attention' && capability !== 'routines',
+  )
   legacy.write(
     encodeFrame({ ...initialize, protocol: { major: initialize.protocol.major, minor: 7 }, capabilities: de37 }),
   )
@@ -2617,6 +2619,41 @@ test('el servidor aplica el presupuesto binario por conexión', async () => {
   await localServer.close()
   localManager.disposeAll()
   await localChats.disposeAll()
+})
+
+/** El segundo que da `expect.poll` no alcanza para abrir un shell o leer miles de tramas con el Mac cargado. */
+const SIN_PRISA = { timeout: 10_000 }
+
+test('un archivo lleno de consultas no corta la conexión del visor que las contesta', async () => {
+  const { id } = manager.create({ cwd: process.cwd(), command: 'stty raw -echo; exec sleep 30', cols: 80, rows: 24 })
+  socket.write(encodeControl({ t: 'attach', id, cols: 80, rows: 24 }))
+  await expect.poll(() => received.some((frame) => controlMessage(frame)?.t === 'attached'), SIN_PRISA).toBe(true)
+
+  // Lo que manda el xterm del visor al leer de golpe un `cat` con miles de DSR y DA, y una tecla detrás.
+  const respuestas = Array.from({ length: 5_000 }, (_, i) =>
+    encodeData(id, Buffer.from(i % 2 ? '\x1b[1;1R' : '\x1b[?1;2c')),
+  )
+  const write = vi.spyOn(manager, 'write')
+  socket.write(Buffer.concat([...respuestas, encodeData(id, Buffer.from('q'))]))
+  await expect.poll(() => write.mock.calls.some(([, data]) => data.toString() === 'q'), SIN_PRISA).toBe(true)
+  expect(received.map(controlMessage).filter((message) => message?.t === 'protocol-error')).toEqual([])
+  expect(socket.destroyed).toBe(false)
+  expect(manager.get(id)!.pendingInputBytes()).toBeLessThanOrEqual(16 * 1024 + 1)
+})
+
+test('si una respuesta del visor no se puede escribir cae su conexión, no el daemon', async () => {
+  const { id } = manager.create({ cwd: process.cwd(), command: null, cols: 80, rows: 24 })
+  socket.write(encodeControl({ t: 'attach', id, cols: 80, rows: 24 }))
+  await expect.poll(() => received.some((frame) => controlMessage(frame)?.t === 'attached'), SIN_PRISA).toBe(true)
+  const write = vi.spyOn(manager, 'write').mockImplementation(() => {
+    throw new Error('node-pty cambió')
+  })
+  const respuesta = encodeData(id, Buffer.from('\x1b[1;1R'))
+  socket.write(Buffer.concat([respuesta, respuesta]))
+  await expect
+    .poll(() => received.map(controlMessage).find((message) => message?.t === 'protocol-error'), SIN_PRISA)
+    .toMatchObject({ code: 'OVERLOADED', message: expect.stringContaining('node-pty cambió') })
+  expect(write).toHaveBeenCalledOnce()
 })
 
 test('el límite de PTYs vivas responde OVERLOADED tipado y retryable', async () => {

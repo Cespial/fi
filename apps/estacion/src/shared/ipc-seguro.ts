@@ -2,6 +2,15 @@
 // Chromium. El entrypoint raíz también exporta socket-path/frames y arrastraría
 // built-ins de Node al bundle del renderer.
 import { MAX_SESSION_ATTENTION_ITEMS, sessionAttentionSchema } from '../../../../packages/protocol/src/atencion.js'
+import { MAX_RUTINAS_EN_TOTAL } from '../../../../packages/protocol/src/proyectos.js'
+import {
+  entradaIdSchema,
+  entradaSchema,
+  huellaSchema,
+  MAX_BANDEJA,
+  rutinaIdSchema,
+  rutinaVistaSchema,
+} from '../../../../packages/protocol/src/rutinas.js'
 import { approvalContextSchema } from '../../../../packages/protocol/src/chat.js'
 import { trackedChangesConsentSchema } from '../../../../packages/protocol/src/worktree.js'
 import {
@@ -20,6 +29,7 @@ import {
   esTema,
   MAX_BYTES_ARRANQUE,
 } from './config-tipos.js'
+import { esDictadoConfig, esEventoDictado, esIdDictado } from './dictado.js'
 
 const ID_INTERNO = /^[a-f0-9]{16}$/
 const CODIGOS_PROTOCOLO = new Set([
@@ -237,6 +247,9 @@ function esCreateOptions(valor: unknown): boolean {
   )
 }
 
+const esReferenciaDeRutina = (proyecto: unknown, rutina: unknown): boolean =>
+  rutinaIdSchema.safeParse(proyecto).success && rutinaIdSchema.safeParse(rutina).success
+
 /** Valida todos los mensajes que cruzan renderer → main. */
 export function validarIpcDesdeRenderer(canal: string, args: readonly unknown[]): boolean {
   switch (canal) {
@@ -252,6 +265,7 @@ export function validarIpcDesdeRenderer(canal: string, args: readonly unknown[])
     case 'estacion:admite-arranque':
     case 'estacion:actualizacion-pendiente':
     case 'estacion:actualizacion-terminar':
+    case 'estacion:dictado-disponible':
       return args.length === 0
     case 'estacion:runtime-probe':
       return (
@@ -326,6 +340,26 @@ export function validarIpcDesdeRenderer(canal: string, args: readonly unknown[])
       return (
         args.length === 3 && esIdInterno(args[0]) && esIdProveedor(args[1]) && esCadena(args[2], MAX_RESPUESTA_CHAT)
       )
+    case 'estacion:dictado-empezar':
+      return (
+        args.length === 3 &&
+        esIdDictado(args[0]) &&
+        typeof args[1] === 'boolean' &&
+        (args[2] === null || esRamaGit(args[2]))
+      )
+    case 'estacion:dictado-terminar':
+    case 'estacion:dictado-cancelar':
+      return args.length === 1 && esIdDictado(args[0])
+    case 'estacion:rutina-activar':
+      return (
+        args.length === 3 &&
+        esReferenciaDeRutina(args[0], args[1]) &&
+        (args[2] === null || huellaSchema.safeParse(args[2]).success)
+      )
+    case 'estacion:rutina-correr':
+      return args.length === 3 && esReferenciaDeRutina(args[0], args[1]) && huellaSchema.safeParse(args[2]).success
+    case 'estacion:bandeja-vista':
+      return args.length === 1 && entradaIdSchema.safeParse(args[0]).success
     case 'estacion:visibles':
       return args.length === 1 && Array.isArray(args[0]) && args[0].length <= MAX_VISIBLES && args[0].every(esIdInterno)
     case 'estacion:origenes':
@@ -529,6 +563,16 @@ function cabeEnJsonUtf8(valor: unknown, maximo: number): boolean {
   }
 }
 
+function esListaValida(
+  valor: unknown,
+  maximo: number,
+  esquema: { safeParse: (elemento: unknown) => { success: boolean } },
+): boolean {
+  return (
+    Array.isArray(valor) && valor.length <= maximo && valor.every((elemento) => esquema.safeParse(elemento).success)
+  )
+}
+
 /** Valida mensajes main → renderer antes y después del context bridge. */
 export function validarIpcHaciaRenderer(canal: string, args: readonly unknown[]): boolean {
   switch (canal) {
@@ -548,6 +592,16 @@ export function validarIpcHaciaRenderer(canal: string, args: readonly unknown[])
           (Array.isArray(args[0]) &&
             args[0].length <= MAX_SESSION_ATTENTION_ITEMS &&
             args[0].every((estado) => sessionAttentionSchema.safeParse(estado).success)))
+      )
+    case 'estacion:rutinas':
+      // `null`: sin conexión no se sabe.
+      return (
+        args.length === 1 &&
+        (args[0] === null ||
+          (esRegistro(args[0]) &&
+            tieneClaves(args[0], 'rutinas', 'bandeja') &&
+            esListaValida(args[0].rutinas, MAX_RUTINAS_EN_TOTAL, rutinaVistaSchema) &&
+            esListaValida(args[0].bandeja, MAX_BANDEJA, entradaSchema)))
       )
     case 'estacion:attached':
       return (
@@ -616,6 +670,8 @@ export function validarIpcHaciaRenderer(canal: string, args: readonly unknown[])
       return args.length === 2 && esIdInterno(args[0]) && esCadena(args[1], MAX_RESPUESTA_CHAT)
     case 'estacion:menu':
       return args.length === 1 && esCadenaVisible(args[0], 512)
+    case 'estacion:dictado':
+      return args.length === 1 && esEventoDictado(args[0])
     case 'estacion:config':
       return (
         args.length === 1 &&
@@ -629,6 +685,7 @@ export function validarIpcHaciaRenderer(canal: string, args: readonly unknown[])
         esListaDeAgentes(args[0].agentes) &&
         esListaDeProyectos(args[0].proyectos) &&
         esArranqueGlobal(args[0].arranque) &&
+        esDictadoConfig(args[0].dictado) &&
         esListaDeAvisos(args[0].avisos)
       )
     default:

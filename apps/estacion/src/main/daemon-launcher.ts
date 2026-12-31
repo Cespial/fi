@@ -14,6 +14,7 @@ import {
   unlink,
   type FileHandle,
 } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isSocketLive, readDaemonBuild, socketPath } from '@estacion/protocol'
@@ -214,7 +215,8 @@ async function prepareDaemonLog(userData: string): Promise<FileHandle> {
 
 async function ensureDaemonOnce(): Promise<string> {
   const userData = resolve(app.getPath('userData'))
-  const canonicalHome = await realpath(app.getPath('home'))
+  // No `app.getPath('home')`: en macOS ignora HOME, y una prueba con HOME aislado migraría los chats reales.
+  const canonicalHome = await realpath(homedir())
   const legacyData = join(canonicalHome, '.termd')
   const legacy = {
     chatDir: join(legacyData, 'chats'),

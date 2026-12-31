@@ -14,8 +14,9 @@
   ],
   "scripts": {
     "dev": "npm run dev --workspace @estacion/app",
-    "build": "npm run build:daemon && npm run build:app",
+    "build": "npm run build:daemon && npm run build:dictado && npm run build:app",
     "build:daemon": "node scripts/build-daemon.mjs",
+    "build:dictado": "node scripts/build-dictado.mjs",
     "build:app": "npm run build --workspace @estacion/app",
     "check": "npm run protocol:schema:check && npm run format:check && npm run lint && npm run typecheck && npm run coverage && npm run coverage:diff && npm run build",
     "coverage": "vitest run --coverage --maxWorkers=2",

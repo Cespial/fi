@@ -33,6 +33,7 @@ import { CabeceraPanel } from './CabeceraPanel.js'
 import { construirComandos } from './comandos.js'
 import { segmentosDeEstado } from './estado-segmentos.js'
 import { EstadoVacio } from './EstadoVacio.js'
+import { DictadoConservadoDialog, FranjaDictado } from './FranjaDictado.js'
 import { PaletaComandos, type Destino, type ModoPaleta } from './PaletaComandos.js'
 import { bucleTerminado, nombreDeProceso, refDeBucle } from './proyectos.js'
 import { PanelesView } from './PanelesView.js'
@@ -64,11 +65,13 @@ import { conOrigen } from './reabiertas.js'
 import { copiarSalida, type SalidaPedida } from './salida-terminal.js'
 import { hayAlgoCorriendo, useActualizacion } from './useActualizacion.js'
 import { useAvisoDeBarra } from './useAvisoDeBarra.js'
+import { useDictado } from './useDictado.js'
 import { useEspacio } from './useEspacio.js'
 import { patchVisible } from './patch-visible.js'
 import { useAtencionDeTerminales } from './useAtencionDeTerminales.js'
 import { usePaneles, type TerminalPedida } from './usePaneles.js'
 import { useRamaGit } from './useRamaGit.js'
+import { useRutinas } from './useRutinas.js'
 
 /** Un chat o un borrador ocupan el lienzo entero, por delante de las terminales. `null` = se ven ellas. */
 type Delante = { tipo: 'chat'; id: string } | { tipo: 'borrador' } | null
@@ -323,6 +326,14 @@ export function App() {
     enPrompt &&
     lanzamiento === null &&
     !soloLectura.has(sesionActiva.id)
+  const { dictando, conservado, olvidarConservado, dictar } = useDictado({
+    terminal: status === 'connected' && sesionActiva?.alive === true ? sesionActiva.id : null,
+    rama,
+    admite: (id) => status === 'connected' && sessions.some((s) => s.id === id && s.alive) && !soloLectura.has(id),
+    alEscribir: espacio.tocar,
+    avisarEnBarra,
+    fallar,
+  })
   const procesoDe = useCallback(
     (sesion: SessionInfo) => nombreDeProceso(conOrigen(sesion, reabiertas), proyectos, home, agentes),
     [agentes, home, proyectos, reabiertas],
@@ -893,12 +904,12 @@ export function App() {
 
   useEffect(() => {
     return alRecibirAccion((accion) => {
-      if (accion === 'paleta' || accion === 'agentes' || accion === 'proyectos') {
+      if (accion === 'paleta' || accion === 'agentes' || accion === 'proyectos' || accion === 'bandeja') {
         const modo = accion === 'paleta' ? 'comandos' : accion
         // Sin conexión no hay nada que abrir; sobre un diálogo, primero se responde.
         if ((modo !== 'comandos' && status !== 'connected') || document.querySelector('dialog[open]:not(.paleta)'))
           return
-        setPaleta((actual) => (actual === modo ? null : modo))
+        setPaleta((actual) => (actual === modo && modo !== 'bandeja' ? null : modo))
         return
       }
       // Ya, no en el siguiente render: al cerrarse devuelve el foco a su panel, y
@@ -1021,6 +1032,20 @@ export function App() {
     return { id, comando, nombre: sesion === undefined ? '' : nombreDe(sesion) }
   })
 
+  const verAvisosConfig = () => fallar('config.json', avisosDeConfig(config).join(' · '))
+  const rutinas = useRutinas({
+    home,
+    ahora,
+    estados,
+    sesiones: sessions,
+    nombreDe,
+    avisosConfig: avisosDeConfig(config),
+    abrirTerminal: (command) => abrirTerminal(command),
+    irATerminal: seleccionarTerminal,
+    abrirRutinas: () => setPaleta('rutinas'),
+    verAvisosConfig,
+    fallar,
+  })
   const terminarActualizacion = actualizacion.pendiente ? actualizacion.pedir : null
   const comandos = construirComandos({
     conectado: status === 'connected',
@@ -1041,9 +1066,12 @@ export function App() {
     puedeDividir: paneles.cuantos < MAX_HOJAS,
     ampliado: paneles.ampliado,
     hayAtencion: siguienteAtencion !== null,
+    pendientes: rutinas.deBandeja.pendientes.length,
+    rutinas: rutinas.deRutinas.vistas.length,
     reanudables: porReanudar.length,
     reanudarAgente: activeId !== null && puedeEscribirse ? espacio.reanudacion(activeId) : null,
     terminarActualizacion,
+    dictar,
     ordenChats,
     hayChats: chats.length > 0,
     puedeRevisarDiff: infoChatActivo?.profile === 'managed-safe' && infoChatActivo.worktree !== null,
@@ -1051,6 +1079,8 @@ export function App() {
     abrirSelectorAgentes: () => setPaleta('agentes'),
     abrirSelectorProyectos: () => setPaleta('proyectos'),
     abrirReanudar: () => setPaleta('reanudar'),
+    abrirBandeja: () => setPaleta('bandeja'),
+    abrirRutinas: () => setPaleta('rutinas'),
     revisarDiff: () => {
       if (chatActivo !== null) void revisarWorktree(chatActivo)
     },
@@ -1105,9 +1135,12 @@ export function App() {
     },
     atencion: otras && { ...otras, nombre: queNecesita && nombreDe(queNecesita) },
     onSiguienteAtencion: () => emitirAccion('siguiente-atencion'),
+    pendientes: rutinas.deLasRutinas,
+    onAbrirBandeja: () => emitirAccion('bandeja'),
     avisosConfig: config?.avisos,
-    onVerAvisosConfig: () => fallar('config.json', avisosDeConfig(config).join(' · ')),
+    onVerAvisosConfig: verAvisosConfig,
     onTerminarActualizacion: terminarActualizacion,
+    dictando: dictando?.escuchando === true,
   })
 
   const titulo =
@@ -1499,6 +1532,16 @@ export function App() {
             />
           )}
         </div>
+        <FranjaDictado dictando={dictando} />
+        <DictadoConservadoDialog
+          conservado={conservado}
+          onCopiar={(texto) => {
+            window.estacion.escribirPortapapeles(texto).catch((error: unknown) => {
+              fallar('Copiar el dictado', error)
+            })
+          }}
+          onCerrar={olvidarConservado}
+        />
         <BarraEstado {...segmentos} aviso={aviso} />
       </main>
       <PaletaComandos
@@ -1508,6 +1551,8 @@ export function App() {
         onAbrirAgente={abrirAgente}
         deProyectos={deProyectos}
         deReanudar={{ terminales: porReanudar, onReanudar: espacio.reanudar }}
+        deRutinas={rutinas.deRutinas}
+        deBandeja={rutinas.deBandeja}
         onCerrar={() => setPaleta(null)}
       />
     </div>

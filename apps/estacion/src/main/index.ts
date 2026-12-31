@@ -21,7 +21,9 @@ import {
 } from 'electron'
 import { DaemonClient } from '@estacion/client'
 import { connectBridge } from './bridge.js'
+import { conectarAvisosDeRutinas } from './avisos-rutinas.js'
 import { conectarAvisos } from './conectar-avisos.js'
+import { conectarDictado, dictadoDisponible } from './conectar-dictado.js'
 import { CONFIG_POR_DEFECTO, leerConfig, rutaConfig, vigilarConfig, type Config } from './config.js'
 import { actualizacionPendiente, ensureDaemon, prepararDaemon, terminarActualizacion } from './daemon-launcher.js'
 import { migrarConfig, prepararDatosDeUsuario } from './migracion-fi.js'
@@ -41,6 +43,7 @@ const renderersConfiables = new Set<number>()
 let portapapelesRegistrado = false
 let selectorDirectorioRegistrado = false
 let actualizacionRegistrada = false
+let dictadoRegistrado = false
 let configActual: Config = CONFIG_POR_DEFECTO
 // El nombre sale en el menú de la app y en el Dock también sin empaquetar.
 // Antes de `ready`.
@@ -153,6 +156,17 @@ function registrarActualizacion(): void {
       const message = error instanceof Error ? error.message : String(error)
       return { ok: false, error: { message, code: null, retryable: true } }
     }
+  })
+}
+
+function registrarDictado(): void {
+  if (dictadoRegistrado) return
+  dictadoRegistrado = true
+  ipcMain.handle('estacion:dictado-disponible', (evento, ...args: unknown[]) => {
+    if (!esRendererConfiable(evento) || !validarIpcDesdeRenderer('estacion:dictado-disponible', args)) {
+      throw new Error('remitente IPC no autorizado')
+    }
+    return dictadoDisponible()
   })
 }
 
@@ -315,6 +329,9 @@ async function createWindow(): Promise<void> {
       (id) => enviarAWindow(window, 'estacion:menu', `ir-terminal:${id}`),
     )
     registrarDesmontaje(avisos.desmontar)
+    registrarDesmontaje(
+      conectarAvisosDeRutinas(window, client, () => enviarAWindow(window, 'estacion:menu', 'bandeja')),
+    )
     registrarDesmontaje(connectBridge(window, client, avisos.alCambiarVisibles, avisos.alCambiarOrigenes))
 
     // El renderer sabe QUÉ pasó; el principal sabe si la ventana está al frente.
@@ -341,6 +358,14 @@ async function createWindow(): Promise<void> {
       }
     })()
     registrarDesmontaje(desmontarAviso)
+
+    registrarDesmontaje(
+      conectarDictado(
+        (evento) => esFramePrincipal(evento, window),
+        () => configActual,
+        (evento) => enviarAWindow(window, 'estacion:dictado', evento),
+      ),
+    )
 
     const desmontarUrl = (() => {
       const listener = (evento: Electron.IpcMainEvent, url: string) => {
@@ -489,6 +514,7 @@ if (!instanciaPrincipal) {
       registrarPortapapeles()
       registrarSelectorDirectorio()
       registrarActualizacion()
+      registrarDictado()
       primeraVentanaPedida = true
       return createWindow()
     })

@@ -1424,7 +1424,7 @@ function execVersion(executable: string): Promise<string> {
       executable,
       ['--version'],
       {
-        timeout: 5_000,
+        timeout: REQUEST_TIMEOUT_MS,
         env: buildAgentEnvironment('managed-safe'),
       },
       (error, stdout) => {

@@ -22,9 +22,15 @@ const CODEX_EXECUTABLE = join(
 /** El panel con foco: las demás terminales siguen montadas, ocultas o a su lado. */
 export const PANEL = '.panel-caja:not(.panel-sin-foco)'
 
+const DICTADO_FALSO = 'dictado-falso'
 const DAEMON_PID_FILE = 'e2e-daemon.pid'
 const EXIT_TIMEOUT_MS = 5_000
-const ELECTRON_EXIT_TIMEOUT_MS = 10_000
+const VENTANAS_TIMEOUT_MS = 10_000
+/**
+ * Con las ventanas ya cerradas y todo lo de fi soltado, Electron todavía apaga su
+ * propio proceso: 0,2 s de ordinario, pero 9,4 s medidos con el Mac cargado. Lo mismo que se le da para arrancar.
+ */
+const ELECTRON_EXIT_TIMEOUT_MS = 30_000
 const execFileAsync = promisify(execFile)
 
 function environmentFor(home: string): Record<string, string> {
@@ -171,6 +177,8 @@ export interface LaunchEstacionOptions {
   config?: Record<string, unknown>
   /** `.zshrc` del HOME aislado: la primera terminal se abre sola y ya lo lee. */
   zshrc?: string
+  /** Guion que hace de `fi-dictado`. Sin él no se ofrece dictar: las pruebas nunca abren el micrófono. */
+  dictado?: string
 }
 
 export async function launchEstacion(options: LaunchEstacionOptions = {}): Promise<EstacionE2E> {
@@ -193,8 +201,11 @@ async function prepararHome(options: LaunchEstacionOptions): Promise<string> {
   await initializeGitRepository(projectRoot)
   await mkdir(userData, { recursive: true, mode: 0o700 })
   // HOME es el proyecto: lo que no es suyo se excluye para no ensuciar `git status`.
-  await appendFile(join(projectRoot, '.git/info/exclude'), '.zshrc\n.zsh_*\n.termd\n.fi\nLibrary\n')
+  await appendFile(join(projectRoot, '.git/info/exclude'), '.zshrc\n.zsh_*\n.termd\n.fi\nLibrary\ndictado*\n')
   if (options.zshrc !== undefined) await writeFile(join(projectRoot, '.zshrc'), options.zshrc)
+  if (options.dictado !== undefined) {
+    await writeFile(join(projectRoot, DICTADO_FALSO), options.dictado, { mode: 0o755 })
+  }
   const config = { ...options.config, ...(options.chatPropio && { chatPropio: true }) }
   if (Object.keys(config).length > 0) {
     await mkdir(join(projectRoot, '.fi'), { recursive: true })
@@ -206,6 +217,10 @@ async function prepararHome(options: LaunchEstacionOptions): Promise<string> {
 async function arrancar(temporaryRoot: string, daemonEntry: string): Promise<EstacionE2E> {
   const projectRoot = join(temporaryRoot, 'project')
   const userData = join(temporaryRoot, 'user-data')
+  const conDictado = await access(join(projectRoot, DICTADO_FALSO)).then(
+    () => true,
+    () => false,
+  )
   let electronApp: ElectronApplication | undefined
   let closed = false
   const close = async (): Promise<number | null> => {
@@ -231,7 +246,7 @@ async function arrancar(temporaryRoot: string, daemonEntry: string): Promise<Est
               ),
             )
           }),
-          ELECTRON_EXIT_TIMEOUT_MS,
+          VENTANAS_TIMEOUT_MS,
           'el desmontaje de las ventanas Electron',
         )
         const didClose = electronApp.waitForEvent('close', { timeout: ELECTRON_EXIT_TIMEOUT_MS })
@@ -257,12 +272,13 @@ async function arrancar(temporaryRoot: string, daemonEntry: string): Promise<Est
   }
 
   const reabrir = async (entretanto?: () => Promise<void>): Promise<EstacionE2E> => {
-    closed = true
     const didClose = electronApp!.waitForEvent('close', { timeout: ELECTRON_EXIT_TIMEOUT_MS })
     await electronApp!.evaluate(({ app }) => {
       setImmediate(() => app.quit())
     })
     await didClose
+    // Aquí y no antes: si no llegó a salir, `close` tiene que recogerla con su daemon.
+    closed = true
     await entretanto?.()
     return await arrancar(temporaryRoot, daemonEntry)
   }
@@ -272,7 +288,11 @@ async function arrancar(temporaryRoot: string, daemonEntry: string): Promise<Est
       cwd: REPOSITORY_ROOT,
       ...(EJECUTABLE === undefined ? {} : { executablePath: EJECUTABLE }),
       args: [...SIN_MOLESTAR, `--user-data-dir=${userData}`, MAIN_ENTRY],
-      env: { ...environmentFor(projectRoot), ESTACION_DAEMON_ENTRY: daemonEntry },
+      env: {
+        ...environmentFor(projectRoot),
+        ESTACION_DAEMON_ENTRY: daemonEntry,
+        ...(conDictado && { FI_DICTADO_AUXILIAR: join(projectRoot, DICTADO_FALSO) }),
+      },
       timeout: 30_000,
     })
     const page = await electronApp.firstWindow({ timeout: 30_000 })

@@ -57,6 +57,10 @@ function crearEntorno() {
   const client = {
     onSessions: escuchar('sessions'),
     onAttention: escuchar('attention'),
+    onRoutines: escuchar('routines'),
+    routineSet: vi.fn(async (_p: string, _r: string, _huella: string | null) => undefined),
+    routineRun: vi.fn(async (_p: string, _r: string, _huella: string) => undefined),
+    inboxSeen: vi.fn(),
     hasCapability: vi.fn(() => true),
     admiteArranque: vi.fn(() => true),
     lastCommand: vi.fn(async (_id: string) => 'npm test'),
@@ -322,7 +326,36 @@ describe('connectBridge seguro', () => {
     expect(entorno.webContents.send.mock.calls).toEqual([
       ['estacion:status', 'disconnected'],
       ['estacion:atencion', null],
+      ['estacion:rutinas', null],
     ])
+  })
+
+  it('las rutinas: pasa lo que diga el daemon y lleva las órdenes de su ventana, con su rechazo', async () => {
+    const entorno = crearEntorno()
+    const evento = { sender: entorno.webContents, senderFrame: entorno.mainFrame }
+    const huella = 'a'.repeat(64)
+    ;(entorno.callbacks.routines as (estado: unknown) => void)({ rutinas: [], bandeja: [] })
+    expect(entorno.webContents.send.mock.calls).toEqual([['estacion:rutinas', { rutinas: [], bandeja: [] }]])
+
+    await expect(entorno.invocar('estacion:rutina-activar', evento, 'p', 'r', huella)).resolves.toEqual({ ok: true })
+    await entorno.invocar('estacion:rutina-activar', evento, 'p', 'r', null)
+    expect(entorno.client.routineSet.mock.calls).toEqual([
+      ['p', 'r', huella],
+      ['p', 'r', null],
+    ])
+    entorno.client.routineRun.mockRejectedValueOnce(new DaemonRequestError('tope de hoy', 'UNKNOWN_RESOURCE', false))
+    await expect(entorno.invocar('estacion:rutina-correr', evento, 'p', 'r', huella)).resolves.toEqual({
+      ok: false,
+      error: { message: 'tope de hoy', code: 'UNKNOWN_RESOURCE', retryable: false },
+    })
+    expect(() => entorno.invocar('estacion:rutina-correr', evento, 'p', '../r', huella)).toThrow(/inválidos/)
+    expect(() => entorno.invocar('estacion:rutina-activar', evento, 'p', 'r', 'corta')).toThrow(/inválidos/)
+    const ajeno = { sender: { id: 7 }, senderFrame: {} }
+    expect(() => entorno.invocar('estacion:rutina-activar', ajeno, 'p', 'r', huella)).toThrow(/no autorizado/)
+
+    entorno.emitir('estacion:bandeja-vista', evento, ID)
+    entorno.emitir('estacion:bandeja-vista', ajeno, ID)
+    expect(entorno.client.inboxSeen.mock.calls).toEqual([[ID]])
   })
 
   it('responde a cada list con la atención actual, aunque llegara antes', () => {

@@ -9,6 +9,8 @@ interface Props {
   /** El verbo de la pista, y el nombre completo de la acción. */
   verbo: string
   confirmar: string
+  /** El verbo de la pista de esc. */
+  cancelar?: string
   enCurso: string
   pending: boolean
   error: string | null
@@ -25,7 +27,8 @@ const DOBLE_PULSACION_MS = 300
  * solo ↵ confirma, y un espacio de lo que se estuviera tecleando no hace nada.
  */
 export function ConfirmarDialog(props: Props) {
-  const { titulo, pregunta, detalle, verbo, confirmar, enCurso, pending, error, onConfirm, onClose } = props
+  const { titulo, pregunta, detalle, verbo, confirmar, cancelar = 'cancelar' } = props
+  const { enCurso, pending, error, onConfirm, onClose } = props
   const dialogRef = useRef<HTMLDialogElement>(null)
   const abiertoRef = useRef(0)
 
@@ -114,8 +117,13 @@ export function ConfirmarDialog(props: Props) {
             >
               ↵ {error === null ? verbo : 'reintentar'}
             </button>
-            <button type="button" aria-label="Cancelar" data-cancelar="" onClick={onClose}>
-              esc cancelar
+            <button
+              type="button"
+              aria-label={cancelar === 'cancelar' ? 'Cancelar' : 'Cerrar'}
+              data-cancelar=""
+              onClick={onClose}
+            >
+              esc {cancelar}
             </button>
           </>
         )}

@@ -1,4 +1,5 @@
 import { AGENTES_POR_DEFECTO, type AgenteConfig, type ProyectoConfig } from '@estacion/protocol/proyectos'
+import { DICTADO_POR_DEFECTO, type DictadoConfig } from './dictado.js'
 
 // Las reglas viven en el protocolo porque `fi-bucle` lee el mismo archivo.
 export {
@@ -35,6 +36,7 @@ export interface Config {
   proyectos: ProyectoConfig[]
   /** Encargo con el que se abre un agente desde ⌘P; `null` = sin informe. */
   arranque: string | null
+  dictado: DictadoConfig
   /** Lo que se descartó al leer el archivo. Los genera main; no se leen del archivo. */
   avisos: string[]
 }
@@ -66,6 +68,7 @@ export const CONFIG_POR_DEFECTO: Config = {
   agentes: AGENTES_POR_DEFECTO,
   proyectos: [],
   arranque: null,
+  dictado: DICTADO_POR_DEFECTO,
   avisos: [],
 }
 

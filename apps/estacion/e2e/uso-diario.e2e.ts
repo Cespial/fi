@@ -292,6 +292,24 @@ paso sale; decir clear
   }
 })
 
+test('un archivo lleno de consultas a la terminal no corta la conexión con el daemon', async () => {
+  const estacion = await abrir()
+  const { page, projectRoot } = estacion
+  try {
+    await writeFile(join(projectRoot, 'consultas'), '\x1b[6n\x1b[c'.repeat(40_000))
+    await page.evaluate(() => {
+      const { estacion } = window as unknown as { estacion: { onStatus: (cb: (estado: string) => void) => void } }
+      estacion.onStatus((estado) => document.body.setAttribute('data-conexion', estado))
+    })
+    // Sin eco y en crudo: que lo contestado no acabe tecleado en el prompt.
+    await ejecutar(page, 'stty raw -echo; cat consultas; stty sane; echo fin-$((1+1))')
+    await expect(pantalla(page)).toContainText('fin-2', { timeout: 30_000 })
+    await expect(page.locator('body')).not.toHaveAttribute('data-conexion')
+  } finally {
+    await estacion.close()
+  }
+})
+
 test('teclado: un clic en la interfaz no se lo quita a la terminal', async () => {
   const estacion = await abrir()
   const { page } = estacion

@@ -1,7 +1,15 @@
 import { z } from 'zod'
 import { MAX_SESSION_ATTENTION_ITEMS, sessionAttentionSchema } from './atencion.js'
 import { chatHistoryPageSchema, chatInfoSchema, durableChatEventSchema, ephemeralChatEventSchema } from './chat.js'
-import { MAX_BYTES_ARRANQUE } from './proyectos.js'
+import { MAX_BYTES_ARRANQUE, MAX_RUTINAS_EN_TOTAL } from './proyectos.js'
+import {
+  entradaIdSchema,
+  entradaSchema,
+  huellaSchema,
+  MAX_BANDEJA,
+  rutinaIdSchema,
+  rutinaVistaSchema,
+} from './rutinas.js'
 import { executionProfileSchema, runtimeDescriptorSchema, runtimeProbeSchema } from './runtime.js'
 import { trackedChangesConsentSchema, worktreeDiffReviewSchema, worktreeSourceInspectionSchema } from './worktree.js'
 import {
@@ -88,6 +96,7 @@ export const protocolCapabilitySchema = z.enum([
   'authoritative-ui-commands',
   'legacy-quarantine-maintenance',
   'session-attention',
+  'routines',
 ])
 export type ProtocolCapability = z.infer<typeof protocolCapabilitySchema>
 const offeredCapabilitySchema = z
@@ -165,6 +174,25 @@ const clientCommandSchemas = [
   /** La última línea que ejecutó esa terminal. Exige 3.11. */
   z.object({ t: z.literal('last-command'), id: sessionIdSchema }).strict(),
   z.object({ t: z.literal('attention-seen'), id: sessionIdSchema, seq: z.number().int().nonnegative() }).strict(),
+  /** Activa la rutina con esa definición exacta, o la pausa (`huella: null`). Exige `routines`, como las dos siguientes. */
+  z
+    .object({
+      t: z.literal('routine-set'),
+      proyecto: rutinaIdSchema,
+      rutina: rutinaIdSchema,
+      huella: huellaSchema.nullable(),
+    })
+    .strict(),
+  /** Una ejecución ahora, sin activarla. Cuenta para los topes. */
+  z
+    .object({
+      t: z.literal('routine-run'),
+      proyecto: rutinaIdSchema,
+      rutina: rutinaIdSchema,
+      huella: huellaSchema,
+    })
+    .strict(),
+  z.object({ t: z.literal('inbox-seen'), id: entradaIdSchema }).strict(),
   z.object({ t: z.literal('chat-list') }).strict(),
   z.object({ t: z.literal('legacy-quarantine-summary') }).strict(),
   z.object({ t: z.literal('legacy-quarantine-purge') }).strict(),
@@ -392,6 +420,14 @@ const serverNotificationSchema = z.union([
       states: z.array(sessionAttentionSchema).max(MAX_SESSION_ATTENTION_ITEMS),
     })
     .strict(),
+  // Todo de una vez, solo para quien negoció `routines`: tras cada `list` y en cada cambio.
+  z
+    .object({
+      t: z.literal('routines'),
+      rutinas: z.array(rutinaVistaSchema).max(MAX_RUTINAS_EN_TOTAL),
+      bandeja: z.array(entradaSchema).max(MAX_BANDEJA),
+    })
+    .strict(),
   z.object({ t: z.literal('exit'), id: sessionIdSchema, exitCode: z.number().int() }).strict(),
   z
     .object({
@@ -509,6 +545,7 @@ export function initializeMessage(
       'authoritative-ui-commands',
       'legacy-quarantine-maintenance',
       'session-attention',
+      'routines',
     ],
   }
 }

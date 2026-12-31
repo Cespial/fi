@@ -13,7 +13,7 @@ const TOKEN = '12'.repeat(32)
 test('initialize declara el major actual y capacidades base', () => {
   expect(parseClientMessage(initializeMessage('init-1', TOKEN))).toMatchObject({
     t: 'initialize',
-    protocol: { major: 3, minor: 12 },
+    protocol: { major: 3, minor: 13 },
     capabilities: expect.arrayContaining([
       'agent-runtimes',
       'managed-worktrees',

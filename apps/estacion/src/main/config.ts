@@ -9,6 +9,7 @@ import {
   fusionarEjecutables,
 } from '@estacion/protocol/proyectos'
 import { acotarFuente, CONFIG_POR_DEFECTO, esTema, type Config } from '../shared/config-tipos.js'
+import { fusionarDictado } from '../shared/dictado.js'
 
 export { CONFIG_POR_DEFECTO, type Config }
 
@@ -21,7 +22,7 @@ export function rutaConfig(): string {
  * una coma de más, o alguien escribió `fontSize: "grande"`. Ninguna de ellas
  * debe impedir que la app abra, así que cada campo se valida por separado y el
  * que no cuadre se queda con su default. Con un `aviso` de
- * `avisoDeDesconfianza` se ignora lo que se puede ejecutar: agentes y proyectos.
+ * `avisoDeDesconfianza` se ignora lo que acaba en una terminal: agentes, proyectos y dictado.
  */
 export function fusionar(crudo: unknown, aviso: string | null = null): Config {
   if (typeof crudo !== 'object' || crudo === null || Array.isArray(crudo)) {
@@ -44,6 +45,8 @@ export function fusionar(crudo: unknown, aviso: string | null = null): Config {
   if (esTema(entrada.tema)) config.tema = entrada.tema
   if (typeof entrada.color === 'boolean') config.color = entrada.color
   if (typeof entrada.chatPropio === 'boolean') config.chatPropio = entrada.chatPropio
+  // Sus correcciones cambian lo que se escribe en una terminal.
+  if (aviso === null) config.dictado = fusionarDictado(entrada.dictado)
   return config
 }
 

@@ -11,6 +11,11 @@ export interface OpcionesProceso {
   graciaMs: number
   detener: AbortSignal
   alRecibir: (trozo: Buffer, canal: 'stdout' | 'stderr') => void
+  /**
+   * El pid que tendrá el programa, que es también el de su grupo. No empieza hasta que esto
+   * acabe: si quien lo lanza muere antes de dejarlo apuntado, no queda nada corriendo.
+   */
+  alEmpezar?: (pid: number) => Promise<void>
 }
 
 export interface ResultadoProceso {
@@ -55,7 +60,8 @@ interface Proceso {
 /** Los procesos vivos; vacío si `ps` falla. */
 function listarProcesos(): Promise<Map<number, Proceso>> {
   return new Promise((resolve) => {
-    const env = { ...process.env, LC_ALL: 'C' }
+    // En UTC, la misma hora de inicio se escribe igual aunque el Mac cambie de zona.
+    const env = { ...process.env, LC_ALL: 'C', TZ: 'UTC' }
     const argumentos = ['-axo', 'pid=,ppid=,pgid=,stat=,lstart=']
     execFile('/bin/ps', argumentos, { env, maxBuffer: 16 * 1024 * 1024 }, (_error, salida) => {
       const procesos = new Map<number, Proceso>()
@@ -137,13 +143,50 @@ class Descendientes {
   }
 }
 
+/** Señala al grupo y a los descendientes que salieron de él, y espera a que mueran; al cabo de la gracia, SIGKILL. */
+async function matarTodo(pid: number, descendientes: Descendientes, amable: NodeJS.Signals, graciaMs: number) {
+  // Antes que al grupo: al morir sus padres, los que aún no se han anotado se perderían.
+  await descendientes.senalar('SIGTERM')
+  senalarGrupo(pid, amable)
+  const muertos = await Promise.all([grupoTerminado(pid, graciaMs), descendientes.terminados(graciaMs)])
+  if (!muertos.includes(false)) return
+  senalarGrupo(pid, 'SIGKILL')
+  await descendientes.senalar('SIGKILL')
+  await Promise.all([grupoTerminado(pid, graciaMs), descendientes.terminados(graciaMs)])
+}
+
+/** Un proceso de `ejecutar` que se reconoce después de que muera quien lo lanzó. */
+export interface Huerfano {
+  pid: number
+  inicio: string
+}
+
+/** Lo que identifica a ese proceso; `null` si ya no está. */
+export async function identificar(pid: number): Promise<Huerfano | null> {
+  const inicio = (await listarProcesos()).get(pid)?.inicio
+  return inicio === undefined ? null : { pid, inicio }
+}
+
+/** Termina lo que dejó corriendo un proceso que murió sin poder limpiar. Si el pid ya es de otro, no toca nada. */
+export async function terminarHuerfano({ pid, inicio }: Huerfano, graciaMs: number): Promise<void> {
+  const proceso = (await listarProcesos()).get(pid)
+  if (proceso?.inicio !== inicio || proceso.grupo !== pid) return
+  const descendientes = new Descendientes(pid)
+  await descendientes.senalar('SIGTERM')
+  descendientes.soltarRaiz()
+  await matarTodo(pid, descendientes, 'SIGTERM', graciaMs)
+}
+
+/** Espera una línea y se convierte en el programa, con el mismo pid. Si la tubería se cierra sin ella, sale. */
+const PUERTA = ['/bin/sh', '-c', 'read -r _ && exec "$@"', 'sh']
+
 /**
  * Corre un comando en su propio grupo de procesos y no vuelve hasta que murieron
  * el grupo entero y los descendientes que salieron de él, también si el comando
  * salió bien y dejó hijos atrás.
  */
 export async function ejecutar(argv: string[], opciones: OpcionesProceso): Promise<ResultadoProceso> {
-  const { carpeta, entorno, entrada, limiteMs, graciaMs, detener, alRecibir } = opciones
+  const { carpeta, entorno, entrada, limiteMs, graciaMs, detener, alRecibir, alEmpezar } = opciones
   const inicio = performance.now()
   const resultado = (fin: ResultadoProceso['fin'], codigo: number): ResultadoProceso => ({
     fin,
@@ -152,7 +195,8 @@ export async function ejecutar(argv: string[], opciones: OpcionesProceso): Promi
   })
   if (detener.aborted) return resultado('detenido', 130)
 
-  const hijo = spawn(argv[0]!, argv.slice(1), { cwd: carpeta, env: entorno, detached: true, stdio: 'pipe' })
+  const [programa, ...argumentos] = alEmpezar === undefined ? argv : [...PUERTA, ...argv]
+  const hijo = spawn(programa!, argumentos, { cwd: carpeta, env: entorno, detached: true, stdio: 'pipe' })
   const cerrado = new Promise<void>((resolve) => hijo.once('close', () => resolve()))
   const salida = new Promise<number>((resolve) => {
     hijo.once('exit', (codigo, senal) => resolve(codigo ?? 128 + constants.signals[senal!]))
@@ -168,7 +212,11 @@ export async function ejecutar(argv: string[], opciones: OpcionesProceso): Promi
   hijo.stderr.on('data', (trozo: Buffer) => alRecibir(trozo, 'stderr'))
   // Un agente que sale sin leer su encargo cierra la tubería: cuenta su código, no el EPIPE.
   hijo.stdin.on('error', () => {})
-  hijo.stdin.end(entrada)
+  if (alEmpezar === undefined) hijo.stdin.end(entrada)
+  else {
+    const abrir = () => void hijo.stdin.end(`\n${entrada ?? ''}`)
+    void alEmpezar(pid).then(abrir, abrir)
+  }
 
   // Último recurso: si fi-bucle cae por un error propio, el grupo no le sobrevive.
   const alSalir = () => void senalarGrupo(pid, 'SIGKILL')
@@ -186,15 +234,7 @@ export async function ejecutar(argv: string[], opciones: OpcionesProceso): Promi
         detener.addEventListener('abort', alDetener, { once: true })
       }),
     ])
-    // Antes que al grupo: al morir sus padres, los que aún no se han anotado se perderían.
-    await descendientes.senalar('SIGTERM')
-    senalarGrupo(pid, primero === 'detenido' ? 'SIGINT' : 'SIGTERM')
-    const muertos = await Promise.all([grupoTerminado(pid, graciaMs), descendientes.terminados(graciaMs)])
-    if (muertos.includes(false)) {
-      senalarGrupo(pid, 'SIGKILL')
-      await descendientes.senalar('SIGKILL')
-      await Promise.all([grupoTerminado(pid, graciaMs), descendientes.terminados(graciaMs)])
-    }
+    await matarTodo(pid, descendientes, primero === 'detenido' ? 'SIGINT' : 'SIGTERM', graciaMs)
     await Promise.race([cerrado, espera(DRENAJE_MS)])
     if (primero === 'tiempo') return resultado('tiempo', 124)
     if (primero === 'detenido') return resultado('detenido', 130)

@@ -3,6 +3,7 @@ artifactName: fi-${version}-macos-${arch}.${ext}
 mac:
   identity: ${env.ESTACION_MAC_IDENTITY}
   hardenedRuntime: true
+  sign: build/firmar.mjs
   gatekeeperAssess: false
   entitlements: build/entitlements.mac.plist
   entitlementsInherit: build/entitlements.mac.inherit.plist

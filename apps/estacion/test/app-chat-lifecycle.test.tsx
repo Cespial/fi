@@ -101,6 +101,7 @@ function createStation() {
     actualizacionPendiente: vi.fn(async () => false),
     onSessions: subscribe('sessions'),
     onAtencion: subscribe('atencion'),
+    onRutinas: subscribe('rutinas'),
     visibles: vi.fn(),
     origenes: vi.fn(),
     onAttached: subscribe('attached'),
@@ -121,6 +122,8 @@ function createStation() {
     menuFila: vi.fn(),
     leerPortapapeles: vi.fn(),
     escribirPortapapeles: vi.fn(),
+    dictadoDisponible: vi.fn(async () => false),
+    onDictado: subscribe('dictado'),
     elegirDirectorio: vi.fn(),
   }
   const emit = (name: string, ...args: unknown[]) => {
