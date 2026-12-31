@@ -201,23 +201,21 @@ describe('cobertura de señales Agent de Codex', () => {
     )
   })
 
-  test('emite todos los terminales del provider y valida su turnId', async () => {
-    for (const [status, expected] of [
-      ['completed', 'turn.completed'],
-      ['failed', 'turn.failed'],
-      ['interrupted', 'turn.interrupted'],
-      ['misterioso', 'turn.failed'],
-    ] as const) {
-      const fake = await fakeCodex(
-        `send({ method: 'turn/completed', params: { turn: { id: 'native-turn', status: '${status}', error: { message: 'falló explícito' } } } })`,
-      )
-      const signals = await collect(new CodexRuntime(fake.executable), options(fake.workspace))
-      expect(signals.at(-1)?.type).toBe(expected)
-      if (status === 'failed') expect(signals.at(-1)).toMatchObject({ message: 'falló explícito' })
-      if (status === 'misterioso')
-        expect(signals.at(-1)).toMatchObject({ message: expect.stringContaining('misterioso') })
-    }
+  // Una prueba por arranque: cada uno lanza un Node, que con el Mac cargado tarda segundos, y juntos agotaban un solo plazo.
+  test.each([
+    ['completed', { type: 'turn.completed' }],
+    ['failed', { type: 'turn.failed', message: 'falló explícito' }],
+    ['interrupted', { type: 'turn.interrupted' }],
+    ['misterioso', { type: 'turn.failed', message: expect.stringContaining('misterioso') }],
+  ])('emite el terminal del provider: %s', async (status, expected) => {
+    const fake = await fakeCodex(
+      `send({ method: 'turn/completed', params: { turn: { id: 'native-turn', status: '${status}', error: { message: 'falló explícito' } } } })`,
+    )
+    const signals = await collect(new CodexRuntime(fake.executable), options(fake.workspace))
+    expect(signals.at(-1)).toMatchObject(expected)
+  })
 
+  test('valida el turnId del terminal del provider', async () => {
     const divergent = await fakeCodex(
       "send({ method: 'turn/completed', params: { turn: { id: 'otro-turn', status: 'completed' } } })",
     )

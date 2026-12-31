@@ -47,6 +47,23 @@ export interface BucleConfig {
   minutosVerificar: number
 }
 
+/** Un agente que corre solo cada cierto tiempo, sin poder cambiar nada. Aquí solo se define: se activa desde fi. */
+export interface RutinaConfig {
+  id: string
+  nombre: string
+  /** Id de un agente que fi sabe limitar a solo leer (`modoRutina`). */
+  agente: string
+  encargo: string
+  /** Como se escribió: `15m` a `24h`. */
+  cada: string
+  /** `HH:MM-HH:MM` en hora local; `null` = a cualquier hora. */
+  horario: string | null
+  /** 1–96 */
+  maximoDiario: number
+  /** 1–30, por ejecución. */
+  minutos: number
+}
+
 export interface ProyectoConfig {
   id: string
   nombre: string
@@ -54,6 +71,8 @@ export interface ProyectoConfig {
   carpeta: string
   procesos: ProcesoConfig[]
   bucles: BucleConfig[]
+  /** Ausente = ninguna. */
+  rutinas?: RutinaConfig[]
   /** Se añade al `arranque` global; `false` lo apaga en este proyecto. */
   arranque?: string | false
 }
@@ -62,13 +81,15 @@ export const MAX_AGENTES = 16
 export const MAX_PROYECTOS = 32
 export const MAX_PROCESOS = 16
 export const MAX_BUCLES = 8
+export const MAX_RUTINAS = 8
+export const MAX_RUTINAS_EN_TOTAL = 16
 export const MAX_AVISOS = 8
 export const MAX_LARGO_AVISO = 200
 const MAX_LARGO_ARRANQUE = 4_000
 /** El encargo ya compuesto (global, proyecto y sustituciones), en UTF-8. */
 export const MAX_BYTES_ARRANQUE = 4_096
 
-const SE_IGNORO = 'sin agentes ni proyectos'
+const SE_IGNORO = 'sin agentes, proyectos ni dictado'
 export const AVISO_ESCRITURA_AJENA = `otros usuarios pueden escribirlo; ${SE_IGNORO}`
 export const AVISO_NO_ES_ARCHIVO = `no es un archivo normal; ${SE_IGNORO}`
 export const AVISO_JSON_INVALIDO = 'error de sintaxis; sigue lo anterior'
@@ -182,6 +203,110 @@ export function modoBucle(agente: AgenteConfig): string[] | null {
   return null
 }
 
+/**
+ * Con qué limita cada CLI a su agente a leer. Comprobado en su ayuda y su
+ * documentación, que se citan en `2026-12-30-fi-rutinas-design.md`.
+ */
+const LIMITES = {
+  claude: {
+    // Con `=`: estas opciones admiten varios valores y se tragarían lo que siga.
+    argumentos: [
+      '-p',
+      '--output-format',
+      'stream-json',
+      '--verbose',
+      '--restricted',
+      '--tools=Read,Grep,Glob',
+      // Un hook ejecuta comandos aunque el agente no pueda.
+      '--settings={"disableAllHooks":true}',
+      '--strict-mcp-config',
+      '--disallowedTools=mcp__*',
+      '--permission-mode=dontAsk',
+      '--permission-prompts=none',
+      '--no-session-persistence',
+    ],
+    permite: 'leer y buscar en la carpeta; ni comandos ni red',
+  },
+  codex: {
+    argumentos: [
+      'exec',
+      '--sandbox',
+      'read-only',
+      // Los servidores MCP corren fuera de la caja de arena, y una regla `allow` saca comandos de ella.
+      '--ignore-user-config',
+      '--ignore-rules',
+      '--ephemeral',
+      '-c',
+      'features.hooks=false',
+      '-c',
+      'features.apps=false',
+      '-c',
+      'approval_policy="never"',
+      '-c',
+      'web_search="disabled"',
+      '-',
+    ],
+    permite: 'leer archivos y comandos que no escriban; sin red',
+  },
+}
+
+/**
+ * El primer argumento de la configuración que una rutina no admite. Solo vale el
+ * modelo: cualquier otra opción podría devolverle al agente lo que se le quita.
+ */
+function argumentoAjeno(argumentos: readonly string[]): string | null {
+  for (let i = 0; i < argumentos.length; i++) {
+    const argumento = argumentos[i]!
+    if (/^(?:--model|--effort)=[^=]+$/.test(argumento)) continue
+    if (!/^(?:-m|--model|--effort)$/.test(argumento) || !/^[^-]/.test(argumentos[++i] ?? '')) return argumento
+  }
+  return null
+}
+
+/**
+ * Cómo corre un agente en una rutina: sin interacción, con el encargo por stdin
+ * y **limitado por su propia CLI** a leer. `motivo`: fi no puede asegurarlo y esa
+ * rutina no se ofrece.
+ */
+export function modoRutina(agente: AgenteConfig): { argumentos: string[]; permite: string } | { motivo: string } {
+  const { nombre, comando, argumentos, integracion } = agente
+  if (integracion === 'grok') {
+    // Sus hooks no se pueden apagar al lanzarlo, y si su caja de arena no se aplica avisa y sigue sin ella.
+    return {
+      motivo: `${nombre} no tiene rutinas: sus hooks ejecutarían comandos y su caja de arena puede no aplicarse`,
+    }
+  }
+  if (integracion === 'ninguna') return { motivo: `fi no sabe limitar a ${nombre} a solo leer` }
+  // Un lanzador recibe los límites, pero nada asegura que se los pase a la CLI.
+  if (comando !== integracion) {
+    const visible = comando.slice(0, 64)
+    return { motivo: `fi no puede comprobar que «${visible}» respete los límites; usa un agente con «${integracion}»` }
+  }
+  const ajeno = argumentoAjeno(argumentos)
+  if (ajeno !== null) return { motivo: `con «${ajeno.slice(0, 64)}», fi no puede asegurar que ${nombre} solo lea` }
+  return LIMITES[integracion]
+}
+
+/** Minutos de `cada`; `null` si no vale. */
+export function minutosDeCada(cada: string): number | null {
+  const [, cuanto, unidad] = /^([1-9]\d{0,3})([mh])$/.exec(cada) ?? []
+  if (cuanto === undefined) return null
+  const minutos = Number(cuanto) * (unidad === 'h' ? 60 : 1)
+  return minutos >= 15 && minutos <= 24 * 60 ? minutos : null
+}
+
+const HORARIO = /^([01]\d|2[0-3]):([0-5]\d)-([01]\d|2[0-3]):([0-5]\d)$/
+
+/** Si ese momento, en hora local, cae en el horario. `22:00-06:00` pasa por la medianoche; el final no entra. */
+export function dentroDeHorario(horario: string | null, momento: Date): boolean {
+  if (horario === null) return true
+  const [h1, m1, h2, m2] = HORARIO.exec(horario)!.slice(1).map(Number) as [number, number, number, number]
+  const desde = h1 * 60 + m1
+  const hasta = h2 * 60 + m2
+  const ahora = momento.getHours() * 60 + momento.getMinutes()
+  return desde < hasta ? ahora >= desde && ahora < hasta : ahora >= desde || ahora < hasta
+}
+
 const idSchema = z.string().regex(ID)
 const lineaSchema = (maximo: number) => z.string().refine((valor) => esTextoDeUnaLinea(valor, maximo))
 const nombreSchema = lineaSchema(64).refine((valor) => valor.trim() !== '')
@@ -226,6 +351,23 @@ const bucleSchema = z
   })
   .strict()
 
+const rutinaSchema = z
+  .object({
+    id: idSchema,
+    nombre: nombreSchema,
+    agente: idSchema,
+    encargo: textoSchema(4_000),
+    cada: z.string().refine((valor) => minutosDeCada(valor) !== null),
+    horario: z
+      .string()
+      .regex(HORARIO)
+      .refine((valor) => valor.slice(0, 5) !== valor.slice(6))
+      .nullable(),
+    maximoDiario: z.number().int().min(1).max(96),
+    minutos: z.number().int().min(1).max(30),
+  })
+  .strict()
+
 const proyectoSchema = z
   .object({
     id: idSchema,
@@ -233,6 +375,7 @@ const proyectoSchema = z
     carpeta: carpetaSchema,
     procesos: z.array(procesoSchema).max(MAX_PROCESOS).refine(sinRepetidos),
     bucles: z.array(bucleSchema).max(MAX_BUCLES).refine(sinRepetidos),
+    rutinas: z.array(rutinaSchema).max(MAX_RUTINAS).refine(sinRepetidos).optional(),
     arranque: z.union([arranqueSchema, z.literal(false)]).optional(),
   })
   .strict()
@@ -334,8 +477,18 @@ function leerBucle(entrada: Registro, agentes: readonly AgenteConfig[]): Lectura
   return lectura
 }
 
+function leerRutina(entrada: Registro, agentes: readonly AgenteConfig[]): Lectura<RutinaConfig> {
+  const { id, nombre, agente, encargo, cada, horario = null, maximoDiario = 24, minutos = 5 } = entrada
+  const lectura = validar(rutinaSchema, { id, nombre, agente, encargo, cada, horario, maximoDiario, minutos })
+  if ('motivo' in lectura) return lectura
+  const elegido = agentes.find((candidato) => candidato.id === lectura.valor.agente)
+  if (elegido === undefined) return { motivo: `el agente «${lectura.valor.agente}» no existe` }
+  const modo = modoRutina(elegido)
+  return 'motivo' in modo ? modo : lectura
+}
+
 /**
- * Cada proyecto, proceso y bucle se valida por separado: el que no cuadra se
+ * Cada proyecto, proceso, bucle y rutina se valida por separado: el que no cuadra se
  * descarta sin llevarse a los demás y deja una línea en `avisos`.
  */
 export function fusionarProyectos(
@@ -344,6 +497,7 @@ export function fusionarProyectos(
 ): { proyectos: ProyectoConfig[]; avisos: string[] } {
   const avisos: string[] = []
   let total = 0
+  let rutinasEnTotal = 0
   const avisar = (aviso: string) => {
     if (total++ < MAX_AVISOS) avisos.push(aviso.slice(0, MAX_LARGO_AVISO))
   }
@@ -353,7 +507,7 @@ export function fusionarProyectos(
     MAX_PROYECTOS,
     avisar,
     ({ id, nombre, carpeta }) => validar(proyectoSchema, { id, nombre, carpeta, procesos: [], bucles: [] }),
-    (proyecto, { procesos, bucles, arranque }) => {
+    (proyecto, { procesos, bucles, rutinas, arranque }) => {
       // Un control bidireccional en el nombre cambiaría cómo se lee el aviso.
       const dentroDe = `${proyecto.nombre.replace(/\p{Cf}/gu, '')}, `
       if (arranque === false) proyecto.arranque = false
@@ -369,6 +523,14 @@ export function fusionarProyectos(
       )
       const deBucles = { dentroDe, varios: 'bucles', uno: 'bucle' }
       proyecto.bucles = fusionarLista(bucles, deBucles, MAX_BUCLES, avisar, (entrada) => leerBucle(entrada, agentes))
+      const deRutinas = { dentroDe, varios: 'rutinas', uno: 'rutina' }
+      const leidas = fusionarLista(rutinas, deRutinas, MAX_RUTINAS, avisar, (entrada) => leerRutina(entrada, agentes))
+      const caben = leidas.slice(0, MAX_RUTINAS_EN_TOTAL - rutinasEnTotal)
+      if (caben.length < leidas.length) {
+        avisar(`${dentroDe}rutinas: solo se usan ${MAX_RUTINAS_EN_TOTAL} entre todos los proyectos.`)
+      }
+      rutinasEnTotal += caben.length
+      if (caben.length > 0) proyecto.rutinas = caben
     },
   )
   if (total > MAX_AVISOS) avisos[MAX_AVISOS - 1] = `Y ${total - MAX_AVISOS + 1} avisos más.`
@@ -415,12 +577,13 @@ export function avisoDeDesconfianza(
   return null
 }
 
-/** La parte ejecutable de `config.json`, ya leído. Con un `aviso` de `avisoDeDesconfianza` se ignora entera. */
+/** La parte ejecutable de `config.json`, ya leído. `dictado` no se ejecuta, pero cambia lo que se escribe en una terminal:
+ * lo lee la app, bajo la misma regla, y aquí cuenta para avisar. Con un `aviso` de `avisoDeDesconfianza` se ignora entera. */
 export function fusionarEjecutables(crudo: unknown, aviso: string | null = null): ConfigEjecutable {
-  const { agentes: deAgentes, proyectos: deProyectos, arranque = null } = esRegistro(crudo) ? crudo : {}
+  const { agentes: deAgentes, proyectos: deProyectos, arranque = null, dictado } = esRegistro(crudo) ? crudo : {}
   if (aviso !== null) {
-    // Sin nada que ejecutar no se ignoró nada. Lo que no se pudo ni leer sí se dice.
-    const habia = [deAgentes, deProyectos, arranque ?? undefined].some((valor) => valor !== undefined)
+    // Sin nada de eso en el archivo no se ignoró nada. Lo que no se pudo ni leer sí se dice.
+    const habia = [deAgentes, deProyectos, arranque ?? undefined, dictado].some((valor) => valor !== undefined)
     const avisos = habia || aviso === AVISO_NO_ES_ARCHIVO ? [aviso] : []
     return { agentes: AGENTES_POR_DEFECTO, proyectos: [], arranque: null, avisos }
   }

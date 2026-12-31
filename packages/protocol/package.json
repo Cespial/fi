@@ -10,6 +10,7 @@
     "./messages": "./src/messages.ts",
     "./proyectos": "./src/proyectos.ts",
     "./runtime": "./src/runtime.ts",
+    "./rutinas": "./src/rutinas.ts",
     "./terminal": "./src/terminal.ts",
     "./worktree": "./src/worktree.ts"
   },

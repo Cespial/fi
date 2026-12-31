@@ -51,10 +51,14 @@ extraResources:
     to: daemon/node_modules/@openai/codex-darwin-arm64
     filter:
       - '**/*'
+  # Fuera del asar, como todo lo que se ejecuta. Vacío si se compila sin el SDK de macOS 26: fi no ofrece dictar.
+  - from: dictado/dist
+    to: dictado
 mac:
   icon: build/icon.icns
   extendInfo:
     CFBundleDisplayName: fi
+    NSMicrophoneUsageDescription: Para escribir en la terminal lo que dictas. El audio se transcribe en este Mac y no se guarda.
   minimumSystemVersion: '14.0'
   target:
     - target: dmg

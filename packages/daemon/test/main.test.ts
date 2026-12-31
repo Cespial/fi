@@ -144,6 +144,7 @@ describe('configuración privada', () => {
 
     expect(configuration).toMatchObject({
       path: '/data/daemon-v3.sock',
+      home: '/home/test',
       dataDir: '/data',
       claudeConfigSource: '/auth/claude',
       claudeManagedConfig: '/data/runtimes/claude',
@@ -161,6 +162,7 @@ describe('configuración privada', () => {
     })
 
     expect(resolveDaemonConfiguration({}, '/home/test', '/socket')).toMatchObject({
+      home: '/home/test',
       dataDir: '/home/test/.termd',
       claudeConfigSource: '/home/test/.claude',
       codexHome: '/home/test/.codex',
@@ -483,4 +485,39 @@ test('canary: la factoría productiva abre y cierra el IPC real en un directorio
   } finally {
     process.umask(priorUmask)
   }
+})
+
+test('las rutinas arrancan con el socket ya abierto, se cierran antes que las terminales y retienen al daemon', async () => {
+  vi.useFakeTimers()
+  const state = harness()
+  const rutinas = {
+    corriendo: false,
+    iniciar: vi.fn(() => void state.events.push('rutinas.iniciar')),
+    cerrar: vi.fn(async () => void state.events.push('rutinas.cerrar')),
+    hayActivas: vi.fn(() => true),
+  }
+  Object.assign(state.resources, { rutinas })
+  await bootstrapDaemon({ dependencies: state.dependencies, timings: { idleCheckMs: 10, idleTimeoutMs: 50 } })
+  state.setNow(10_000)
+  await vi.advanceTimersByTimeAsync(10)
+  expect(state.exit).not.toHaveBeenCalled()
+
+  // Una suelta, corriendo sin estar activa, también cuenta.
+  rutinas.hayActivas.mockReturnValue(false)
+  rutinas.corriendo = true
+  state.setNow(20_000)
+  await vi.advanceTimersByTimeAsync(10)
+  expect(state.exit).not.toHaveBeenCalled()
+
+  rutinas.corriendo = false
+  state.setNow(30_000)
+  await vi.advanceTimersByTimeAsync(10)
+  expect(state.exit).toHaveBeenCalledWith(0)
+  expect(state.events.slice(0, 5)).toEqual([
+    'listen',
+    'rutinas.iniciar',
+    'server.close',
+    'rutinas.cerrar',
+    'manager.dispose',
+  ])
 })

@@ -120,6 +120,13 @@ export function noHabraTerminal(): void {
   espera = null
 }
 
+/** fi atendió esa pulsación aunque el teclado estuviera en una terminal: ni sus repeticiones ni su segundo toque son de ella. */
+export function noEsDeLaTerminal(evento: KeyboardEvent): void {
+  const tecla = codigo(evento)
+  abajo.set(tecla, null)
+  ultima = { tecla, fuera: true, hora: performance.now(), suelta: false }
+}
+
 /** Se respondió a un diálogo de macOS, cuyas teclas no pasan por aquí: su Enter tampoco es de la terminal. */
 export function trasDialogoNativo(): void {
   ultima = { tecla: 'Enter', fuera: true, hora: performance.now(), suelta: true }

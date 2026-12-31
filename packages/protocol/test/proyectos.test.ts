@@ -354,6 +354,8 @@ describe('fusionarEjecutables', () => {
     })
     // Sin comandos en el archivo no se ignoró nada: no hay de qué avisar.
     expect(fusionarEjecutables({ fontSize: 14 }, AVISO_ESCRITURA_AJENA).avisos).toEqual([])
+    // El dictado no se ejecuta, pero cambia lo que se escribe en una terminal.
+    expect(fusionarEjecutables({ dictado: {} }, AVISO_ESCRITURA_AJENA).avisos).toEqual([AVISO_ESCRITURA_AJENA])
   })
 
   it('lo que no es un objeto da los valores por defecto', () => {

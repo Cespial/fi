@@ -151,22 +151,16 @@ test('el presupuesto mide backlog pendiente, no bytes acumulados de por vida', a
   bounded.disposeAll()
 })
 
-test('miles de consultas DSR sin nadie que lea las respuestas no matan la sesión ni el daemon', async () => {
+test('las respuestas headless DSR que no caben se descartan sin cerrar la sesión', async () => {
   const bounded = new SessionManager({}, 2, 64, 512)
-  try {
-    const session = bounded.create(
-      options({ command: `printf '\\033[6n%.0s' {1..5000}; echo fin-$((40 + 2)); exec cat` }),
-    )
-    let salida = ''
-    session.onOutput((datos) => (salida += datos))
-    await vi.waitFor(() => expect(salida).toContain('fin-42'), { timeout: 10_000 })
-    // Las respuestas que no caben se descartan; lo que se teclea después llega.
-    session.write('sigo-viva\r')
-    await vi.waitFor(() => expect(salida).toContain('sigo-viva'), { timeout: 10_000 })
-    expect(session.info().alive).toBe(true)
-  } finally {
-    bounded.disposeAll()
-  }
+  const session = bounded.create(
+    options({ command: `printf '\\033[6n%.0s' {1..5000}; echo FIN-$((1+1)); exec sleep 30` }),
+  )
+
+  await vi.waitFor(async () => expect(await session.snapshot()).toContain('FIN-2'), { timeout: 10_000 })
+  expect(session.info().alive).toBe(true)
+  expect(session.pendingInputBytes()).toBeLessThanOrEqual(512)
+  bounded.disposeAll()
 })
 
 test('avisa del cambio cuando una sesión muere', async () => {

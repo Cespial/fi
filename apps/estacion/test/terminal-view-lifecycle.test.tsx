@@ -158,6 +158,7 @@ import {
   publicarBloques,
   useEstadoBloques,
 } from '../src/renderer/bloques-store.js'
+import { escribirDictado, retenerEntrada, soltarEntrada } from '../src/renderer/insertar-dictado.js'
 import { TerminalView } from '../src/renderer/TerminalView.js'
 
 const SESSION_ID = 'a1b2c3d4e5f60718'
@@ -533,6 +534,49 @@ describe('TerminalView: lifecycle y frontera PTY', () => {
     expect(pulsar('keydown')).toEqual({ sigue: false, evitado: true })
     expect(station.api.input).toHaveBeenCalledOnce()
     anotarLineaEnviada(SESSION_ID)
+  })
+
+  it('lo dictado entra por la vía de pegado, sin preguntar, y solo si admite teclas', () => {
+    const vista = (soloLectura: boolean, visible = true) => (
+      <TerminalView
+        sessionId={SESSION_ID}
+        visible={visible}
+        fontSize={13}
+        fontFamily="Menlo"
+        copiarAlSeleccionar
+        soloLectura={soloLectura}
+      />
+    )
+    // Nunca se ha mostrado: el daemon no admitiría lo que se le mandara.
+    const { rerender, unmount } = render(vista(false, false))
+    const term = terminalMocks.FakeTerminal.instances[0]!
+    term.paste.mockImplementation((texto: string) => term.dataListener?.(texto))
+    expect(escribirDictado(SESSION_ID, 'hola ')).toBe(false)
+    rerender(vista(true))
+    expect(escribirDictado(SESSION_ID, 'hola ')).toBe(false)
+    expect(term.paste).not.toHaveBeenCalled()
+
+    rerender(vista(false))
+    const largo = 'palabra '.repeat(150)
+    expect(escribirDictado(SESSION_ID, largo)).toBe(true)
+    // Una respuesta del emulador no cuenta como teclear; una tecla, sí, y va detrás de todo lo dictado.
+    term.dataListener?.('\x1b[1;1R')
+    expect(term.paste).toHaveBeenCalledOnce()
+    term.dataListener?.('x')
+    const enviado = station.api.input.mock.calls.map(([, datos]) => datos as string)
+    expect(enviado.join('').replace('\x1b[1;1R', '')).toBe(`${largo}x`)
+    expect(window.confirm).not.toHaveBeenCalled()
+
+    // Un Enter antes de que llegue el texto sale detrás; lo que contesta el emulador no espera.
+    station.api.input.mockClear()
+    retenerEntrada(SESSION_ID)
+    term.dataListener?.('\r')
+    term.dataListener?.('\x1b[1;1R')
+    expect(escribirDictado(SESSION_ID, 'hola ')).toBe(true)
+    soltarEntrada(SESSION_ID)
+    expect(station.api.input.mock.calls.map(([, datos]) => datos as string)).toEqual(['\x1b[1;1R', 'hola ', '\r'])
+    unmount()
+    expect(escribirDictado(SESSION_ID, 'hola')).toBe(false)
   })
 
   it.each([{}, { shiftKey: true }])('Tab con %j llega a xterm sin sacar el foco de la terminal', (teclas) => {

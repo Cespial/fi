@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 const mocks = vi.hoisted(() => ({
   app: {
     isPackaged: true,
-    getPath: vi.fn((name: string): string => (name === 'home' ? '/Users/test' : '/private/user-data')),
+    getPath: vi.fn((name: string): string => (name === 'home' ? '/Users/duena-del-mac' : '/private/user-data')),
     relaunch: vi.fn(),
     quit: vi.fn(),
   },
@@ -95,6 +95,8 @@ import paquete from '../package.json'
 describe('daemon-launcher empaquetado', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    // Como en los e2e y los smoke: HOME aislado, mientras Electron sigue diciendo la carpeta real.
+    vi.stubEnv('HOME', '/Users/test')
     mocks.app.isPackaged = true
     mocks.spawn.mockReturnValue(mocks.child)
     mocks.open.mockResolvedValue(mocks.openHandle)
@@ -127,6 +129,7 @@ describe('daemon-launcher empaquetado', () => {
   })
 
   afterEach(() => {
+    vi.unstubAllEnvs()
     delete process.env.ESTACION_DAEMON_ENTRY
     delete process.env.ESTACION_CODEX_EXECUTABLE
   })
@@ -211,6 +214,14 @@ describe('daemon-launcher empaquetado', () => {
       }),
     )
     expect(mocks.openHandle.chmod).toHaveBeenCalledWith(0o600)
+  })
+
+  test('con un HOME aislado no nombra nada de la carpeta real del usuario', async () => {
+    mocks.isSocketLive.mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+    await ensureDaemon()
+
+    const env: Record<string, string> = mocks.spawn.mock.calls[0]![2].env
+    expect(Object.keys(env).filter((clave) => env[clave]!.includes('/Users/duena-del-mac'))).toEqual([])
   })
 
   test('serializa llamadas concurrentes para no lanzar dos daemons sobre el mismo socket', async () => {
@@ -347,7 +358,9 @@ describe('relevo del daemon de otro build', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.app.isPackaged = true
-    mocks.app.getPath.mockImplementation((name: string) => (name === 'home' ? '/Users/test' : '/private/user-data'))
+    mocks.app.getPath.mockImplementation((name: string) =>
+      name === 'home' ? '/Users/duena-del-mac' : '/private/user-data',
+    )
     mocks.isSocketLive.mockReset().mockResolvedValue(true)
     mocks.child.once.mockReset()
     mocks.spawn.mockReset().mockReturnValue(mocks.child)

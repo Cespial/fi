@@ -18,6 +18,9 @@ you ask for it, and goes away.
   waiting on you, and what it suggests.
 - **Build → verify → fix.** `fi-bucle` runs the agent, then your tests, and hands the failure back until they pass
   or it runs out of rounds.
+- **Types what you dictate.** Hold right `⌘`, speak, release. Transcribed on your Mac (macOS 26); it never presses
+  Enter for you.
+- **Read-only routines.** An agent checks something every so often and leaves what needs a decision in your inbox.
 - **Never runs anything on its own.** After a restart each terminal is back in its folder with its command typed,
   not sent.
 - **Terminals outlive the window.** They live in a separate process: close fi and your agents keep going.

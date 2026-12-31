@@ -72,7 +72,8 @@
               "managed-worktree-review",
               "authoritative-ui-commands",
               "legacy-quarantine-maintenance",
-              "session-attention"
+              "session-attention",
+              "routines"
             ]
           }
         }
@@ -1753,6 +1754,263 @@
           "required": [
             "t",
             "states"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "t": {
+              "type": "string",
+              "const": "routines"
+            },
+            "rutinas": {
+              "maxItems": 16,
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "proyecto": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9][a-z0-9-]{0,31}$"
+                  },
+                  "rutina": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9][a-z0-9-]{0,31}$"
+                  },
+                  "nombreProyecto": {
+                    "type": "string",
+                    "maxLength": 64,
+                    "pattern": "^[^\\p{Cc}\\p{Zl}\\p{Zp}]*$"
+                  },
+                  "nombre": {
+                    "type": "string",
+                    "maxLength": 64,
+                    "pattern": "^[^\\p{Cc}\\p{Zl}\\p{Zp}]*$"
+                  },
+                  "agente": {
+                    "type": "string",
+                    "maxLength": 64,
+                    "pattern": "^[^\\p{Cc}\\p{Zl}\\p{Zp}]*$"
+                  },
+                  "comando": {
+                    "type": "string",
+                    "maxLength": 8192,
+                    "pattern": "^[^\\p{Cc}\\p{Zl}\\p{Zp}]*$"
+                  },
+                  "permite": {
+                    "type": "string",
+                    "maxLength": 200,
+                    "pattern": "^[^\\p{Cc}\\p{Zl}\\p{Zp}]*$"
+                  },
+                  "carpeta": {
+                    "type": "string",
+                    "maxLength": 4096,
+                    "pattern": "^[^\\p{Cc}\\p{Zl}\\p{Zp}]*$"
+                  },
+                  "encargo": {
+                    "type": "string",
+                    "maxLength": 4000
+                  },
+                  "cada": {
+                    "type": "string",
+                    "maxLength": 8,
+                    "pattern": "^[^\\p{Cc}\\p{Zl}\\p{Zp}]*$"
+                  },
+                  "horario": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "maxLength": 16,
+                        "pattern": "^[^\\p{Cc}\\p{Zl}\\p{Zp}]*$"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "maximoDiario": {
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "minutos": {
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "huella": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  "activa": {
+                    "type": "boolean"
+                  },
+                  "corriendo": {
+                    "type": "boolean"
+                  },
+                  "pausa": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "enum": [
+                          "errores",
+                          "cuota"
+                        ]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "ultima": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "cuando": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          "resultado": {
+                            "type": "string",
+                            "enum": [
+                              "nada",
+                              "atencion",
+                              "error",
+                              "cuota",
+                              "detenida"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "cuando",
+                          "resultado"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "hoy": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": [
+                  "proyecto",
+                  "rutina",
+                  "nombreProyecto",
+                  "nombre",
+                  "agente",
+                  "comando",
+                  "permite",
+                  "carpeta",
+                  "encargo",
+                  "cada",
+                  "horario",
+                  "maximoDiario",
+                  "minutos",
+                  "huella",
+                  "activa",
+                  "corriendo",
+                  "pausa",
+                  "ultima",
+                  "hoy"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "bandeja": {
+              "maxItems": 64,
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{16}$"
+                  },
+                  "tipo": {
+                    "type": "string",
+                    "enum": [
+                      "atencion",
+                      "errores",
+                      "cuota",
+                      "cambio"
+                    ]
+                  },
+                  "proyecto": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9][a-z0-9-]{0,31}$"
+                  },
+                  "rutina": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9][a-z0-9-]{0,31}$"
+                  },
+                  "nombreProyecto": {
+                    "type": "string",
+                    "maxLength": 64,
+                    "pattern": "^[^\\p{Cc}\\p{Zl}\\p{Zp}]*$"
+                  },
+                  "nombre": {
+                    "type": "string",
+                    "maxLength": 64,
+                    "pattern": "^[^\\p{Cc}\\p{Zl}\\p{Zp}]*$"
+                  },
+                  "frase": {
+                    "type": "string",
+                    "maxLength": 200,
+                    "pattern": "^[^\\p{Cc}\\p{Zl}\\p{Zp}]*$"
+                  },
+                  "cuando": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "registro": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "maxLength": 4096,
+                        "allOf": [
+                          {
+                            "pattern": "^[^\\p{Cc}\\p{Zl}\\p{Zp}]*$"
+                          },
+                          {
+                            "pattern": "^\\/"
+                          }
+                        ]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "id",
+                  "tipo",
+                  "proyecto",
+                  "rutina",
+                  "nombreProyecto",
+                  "nombre",
+                  "frase",
+                  "cuando",
+                  "registro"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "t",
+            "rutinas",
+            "bandeja"
           ],
           "additionalProperties": false
         },

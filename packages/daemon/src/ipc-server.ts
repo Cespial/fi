@@ -43,6 +43,8 @@ import type { ChatManager } from './chat-manager.js'
 import type { ChatSession } from './chat-session.js'
 import { LegacyOrphanQuarantinePurgeIncompleteError } from './chat-store.js'
 import { PtyWriteQueueCompatibilityError, PtyWriteQueueOverloadedError } from './pty-host.js'
+import { RutinaRechazada, type Rutinas } from './rutinas/rutinas.js'
+import { esRespuestaAConsulta } from './session.js'
 import { SessionOverloadedError, type SessionManager } from './session-manager.js'
 import { SnapshotBudgetExceededError } from './terminal-buffer.js'
 import { WorktreeError } from './worktree-manager.js'
@@ -84,6 +86,7 @@ const SERVER_CAPABILITIES: ProtocolCapability[] = [
   'authoritative-ui-commands',
   'legacy-quarantine-maintenance',
   'session-attention',
+  'routines',
 ]
 
 interface BufferedChatEvent {
@@ -412,6 +415,15 @@ export class Client {
     return true
   }
 
+  escribirYa(task: () => void): void {
+    if (this.socket.destroyed || this.#overloaded) return
+    try {
+      task()
+    } catch (error) {
+      this.#escrituraFallida(error)
+    }
+  }
+
   serializeTransfer(task: () => Promise<void>): Promise<void> {
     const ifActive = async () => {
       if (!this.#overloaded && !this.socket.destroyed) await task()
@@ -659,12 +671,16 @@ export class Client {
     try {
       if (!this.#overloaded && !this.socket.destroyed) await task()
     } catch (error) {
-      this.overload(`falló la escritura PTY: ${error instanceof Error ? error.message : String(error)}`.slice(0, 4_096))
+      this.#escrituraFallida(error)
     } finally {
       this.#pendingDataFrames--
       this.#pendingDataBytes -= frameBytes
       if (this.#pendingDataFrames === 0 && !this.#overloaded && !this.socket.destroyed) this.socket.resume()
     }
+  }
+
+  #escrituraFallida(error: unknown): void {
+    this.overload(`falló la escritura PTY: ${error instanceof Error ? error.message : String(error)}`.slice(0, 4_096))
   }
 
   #write(frame: Buffer): boolean {
@@ -831,6 +847,7 @@ export class IpcServer {
   #unsubscribeChange: (() => void) | undefined
   #unsubscribeChats: (() => void) | undefined
   #unsubscribeAtencion: (() => void) | undefined
+  #unsubscribeRutinas: (() => void) | undefined
   #pausaAtencion: ReturnType<typeof setTimeout> | undefined
   #atencionPendiente = false
   #enganchados = new Map<string, () => void>()
@@ -844,6 +861,8 @@ export class IpcServer {
     private readonly manager: SessionManager,
     private readonly chats: ChatManager,
     options: IpcServerOptions = {},
+    /** Sin ellas no se ofrece `routines`. */
+    private readonly rutinas?: Rutinas,
   ) {
     const positiveLimit = (value: number, label: string) => {
       if (!Number.isSafeInteger(value) || value < 1) throw new RangeError(`${label} debe ser un entero positivo`)
@@ -892,6 +911,12 @@ export class IpcServer {
 
     this.#unsubscribeAtencion = this.manager.onAtencion(() => this.#difundirAtencion())
 
+    this.#unsubscribeRutinas = this.rutinas?.onCambio(() => {
+      for (const client of this.#clients) {
+        if (client.hasCapability('routines')) void client.serializeTransfer(() => this.#sendRutinas(client))
+      }
+    })
+
     this.#server = createServer((socket) => this.#handleConnection(socket))
     await new Promise<void>((resolve, reject) => {
       this.#server!.once('error', reject)
@@ -904,6 +929,7 @@ export class IpcServer {
     this.#unsubscribeChange?.()
     this.#unsubscribeChats?.()
     this.#unsubscribeAtencion?.()
+    this.#unsubscribeRutinas?.()
     clearTimeout(this.#pausaAtencion)
     for (const baja of this.#enganchados.values()) baja()
     this.#enganchados.clear()
@@ -961,6 +987,23 @@ export class IpcServer {
       states = states.map((estado) => (estado.reason === 'auth' ? { ...estado, reason: 'waiting' } : estado))
     }
     await client.sendControlFlowControlled({ t: 'session-attention', states })
+  }
+
+  async #sendRutinas(client: Client): Promise<void> {
+    if (this.rutinas === undefined || !client.hasCapability('routines')) return
+    await client.sendControlFlowControlled({ t: 'routines', ...this.rutinas.estado() })
+  }
+
+  /** La respuesta a lo que pidió el usuario: el motivo de un rechazo se le enseña. */
+  async #conRutinas(client: Client, hacer: (rutinas: Rutinas) => void | Promise<void>): Promise<undefined> {
+    this.#requireCapability(client, 'routines')
+    try {
+      await hacer(this.rutinas!)
+    } catch (error) {
+      if (error instanceof RutinaRechazada) throw new ProtocolFailure('UNKNOWN_RESOURCE', error.message)
+      throw error
+    }
+    return undefined
   }
 
   /** Engancha un chat a la difusión de sus eventos, una sola vez por chat. */
@@ -1055,13 +1098,13 @@ export class IpcServer {
             // generadas por xterm). Los bytes de un observer se descartan
             // antes de reservar backlog o tocar node-pty.
             if (this.#controllers.get(frame.id) !== client) continue
-            if (
-              !client.enqueueData(frame.payload.byteLength, () => {
-                this.manager.write(frame.id, frame.payload)
-              })
-            ) {
-              return
+            const escribir = () => {
+              this.manager.write(frame.id, frame.payload)
             }
+            // Un `cat` de un archivo lleno de consultas trae miles de golpe. Sin pasar
+            // por la cola no la llenan ni cortan la conexión: su tope, el de `PtyHost`, las descarta.
+            if (esRespuestaAConsulta(frame.payload)) client.escribirYa(escribir)
+            else if (!client.enqueueData(frame.payload.byteLength, escribir)) return
           }
           continue
         }
@@ -1156,6 +1199,9 @@ export class IpcServer {
     if (negotiatedMinor < 8) {
       negotiated = negotiated.filter((capability) => capability !== 'session-attention')
     }
+    if (negotiatedMinor < 13 || this.rutinas === undefined) {
+      negotiated = negotiated.filter((capability) => capability !== 'routines')
+    }
     const offered = new Set(negotiated)
     // Las capabilities dependientes se negocian hacia abajo. Un peer que solo
     // conoce el nombre futuro no obtiene por accidente un contrato incompleto.
@@ -1164,7 +1210,8 @@ export class IpcServer {
         (capability) =>
           capability !== 'authoritative-ui-commands' &&
           capability !== 'legacy-quarantine-maintenance' &&
-          capability !== 'session-attention',
+          capability !== 'session-attention' &&
+          capability !== 'routines',
       )
     }
     if (!offered.has('agent-runtimes')) {
@@ -1368,6 +1415,7 @@ export class IpcServer {
         await client.serializeTransfer(async () => {
           await this.#sendSessions(client, this.manager.list())
           await this.#sendAtencion(client)
+          await this.#sendRutinas(client)
         })
         return
 
@@ -1551,6 +1599,18 @@ export class IpcServer {
         this.#requireCapability(client, 'session-attention')
         this.manager.get(message.id)?.recibirSenal({ tipo: 'visto', seq: message.seq })
         return
+      case 'routine-set':
+        return this.#conRutinas(client, (rutinas) =>
+          message.huella === null
+            ? rutinas.pausar(message.proyecto, message.rutina)
+            : rutinas.activar(message.proyecto, message.rutina, message.huella),
+        )
+      case 'routine-run':
+        return this.#conRutinas(client, (rutinas) =>
+          rutinas.correrAhora(message.proyecto, message.rutina, message.huella),
+        )
+      case 'inbox-seen':
+        return this.#conRutinas(client, (rutinas) => rutinas.vista(message.id))
 
       case 'chat-list':
         await client.serializeTransfer(async () => this.#sendChats(client, await this.chats.listar()))

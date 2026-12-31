@@ -72,6 +72,11 @@ for (const [condition, message] of [
     releaseConfig.includes('entitlementsInherit: build/entitlements.mac.inherit.plist'),
     'faltan entitlements heredados',
   ],
+  [releaseConfig.includes('sign: build/firmar.mjs'), 'release debe firmar fi-dictado con sus propios permisos'],
+  [
+    signerSource.includes('file === dictado ? dictadoEntitlements : inheritedEntitlements'),
+    'el signer debe firmar fi-dictado con sus propios permisos',
+  ],
   [releaseConfig.includes('publish: null'), 'release no debe publicar automáticamente'],
 ]) {
   if (!condition) throw new Error(`configuración release inválida: ${message}`)
@@ -169,9 +174,21 @@ for (const [condition, message] of [
 ]) {
   if (!condition) throw new Error(`política workflow inválida: ${message}`)
 }
-for (const plist of ['entitlements.mac.plist', 'entitlements.mac.inherit.plist']) {
+const MICROFONO = 'com.apple.security.device.audio-input'
+const permisos = {}
+for (const plist of ['entitlements.mac.plist', 'entitlements.mac.inherit.plist', 'entitlements.dictado.plist']) {
   const path = resolve(root, 'apps/estacion/build', plist)
-  await execFileAsync('/usr/bin/plutil', ['-lint', path])
+  const { stdout } = await execFileAsync('/usr/bin/plutil', ['-convert', 'json', '-o', '-', path])
+  permisos[plist] = Object.keys(JSON.parse(stdout))
+}
+if (permisos['entitlements.mac.inherit.plist'].includes(MICROFONO)) {
+  throw new Error('los ayudantes de Electron y los binarios incluidos no pueden llevar el permiso de micrófono')
+}
+if (permisos['entitlements.dictado.plist'].join() !== MICROFONO) {
+  throw new Error('fi-dictado debe llevar el permiso de micrófono y ningún otro')
+}
+if (!permisos['entitlements.mac.plist'].includes(MICROFONO)) {
+  throw new Error('el proceso principal pide el micrófono: sin su permiso, macOS lo terminaría')
 }
 
 if (configOnly) {

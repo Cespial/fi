@@ -17,6 +17,18 @@ import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { correrBucle, type Entorno } from '../src/bucle/bucle.js'
 
+/** Las veces que fi terminó de mirar qué procesos hay. */
+const miradas = vi.hoisted(() => ({ hechas: 0 }))
+vi.mock('node:child_process', async (importar) => {
+  const real = await importar<typeof import('node:child_process')>()
+  const execFile = (archivo: string, argumentos: string[], opciones: object, listo: (...r: unknown[]) => void) =>
+    real.execFile(archivo, argumentos, opciones, (...resultado) => {
+      listo(...resultado)
+      if (archivo === '/bin/ps') miradas.hechas++
+    })
+  return { ...real, execFile }
+})
+
 let raiz: string
 let home: string
 let repo: string
@@ -28,7 +40,10 @@ beforeEach(() => {
   mkdirSync(join(home, '.fi'), { recursive: true })
   mkdirSync(repo)
 })
-afterEach(() => rmSync(raiz, { recursive: true, force: true }))
+afterEach(() => {
+  vi.restoreAllMocks()
+  rmSync(raiz, { recursive: true, force: true })
+})
 
 function git(...argumentos: string[]): void {
   execFileSync('git', ['-C', repo, '-c', 'user.name=x', '-c', 'user.email=x@x', ...argumentos], { stdio: 'ignore' })
@@ -104,6 +119,26 @@ function vive(pid: string): boolean {
 
 async function hasta(condicion: () => boolean): Promise<void> {
   while (!condicion()) await new Promise((resolve) => setTimeout(resolve, 10))
+}
+
+const anotado = (archivo: string) => existsSync(archivo) && readFileSync(archivo, 'utf8') !== ''
+
+/**
+ * El minuto de plazo se cumple al darse `condicion`, no por reloj: con uno corto de
+ * verdad y el Mac cargado se agotaba antes de que el guion llegara a lo que se prueba.
+ */
+function agotarElMinutoCuando(condicion: () => boolean): void {
+  const real = globalThis.setTimeout
+  const falso = (accion: () => void, ms?: number) => {
+    if (ms !== 60_000) return real(accion, ms)
+    const reloj = setInterval(() => {
+      if (!condicion()) return
+      clearInterval(reloj)
+      accion()
+    }, 10)
+    return reloj
+  }
+  vi.spyOn(globalThis, 'setTimeout').mockImplementation(falso as typeof setTimeout)
 }
 
 describe('fi-bucle: ciclo y paradas', () => {
@@ -203,6 +238,11 @@ describe('fi-bucle: ciclo y paradas', () => {
     expect(await correr()).toMatchObject({ codigo: 3, ultima: '✗ el agente se detuvo; parece límite de cuota' })
   })
 
+  it('lo que cuente el agente sobre límites no es una cuota', async () => {
+    configurar('echo "Usage limit reached"; echo "sube el límite a 429" >&2; exit 1', 'true')
+    expect((await correr()).ultima).toBe('✗ el agente falló (código 1)')
+  })
+
   it.each([
     ['agente', 'sleep 60 & echo $! > "$0.pid"; wait', 'true', '✗ se agotó el tiempo del agente (1 min)'],
     [
@@ -214,8 +254,10 @@ describe('fi-bucle: ciclo y paradas', () => {
   ])('agota el tiempo (%s) y no deja huérfanos', async (_caso, guion, verificar, esperada) => {
     configurar(guion, verificar, { minutosAgente: 1, minutosVerificar: 1 })
     const variables = { PATH: process.env.PATH, FI_SENAL_SOCK: 'x', AGENTE: join(raiz, 'agente') }
-    expect(await correr({ variables, minutoMs: 2_000 })).toMatchObject({ codigo: 124, ultima: esperada })
-    expect(vive(readFileSync(join(raiz, 'agente.pid'), 'utf8'))).toBe(false)
+    const pid = join(raiz, 'agente.pid')
+    agotarElMinutoCuando(() => anotado(pid))
+    expect(await correr({ variables })).toMatchObject({ codigo: 124, ultima: esperada })
+    expect(vive(readFileSync(pid, 'utf8'))).toBe(false)
   })
 
   it.each([
@@ -227,7 +269,7 @@ describe('fi-bucle: ciclo y paradas', () => {
     const pid = join(raiz, 'agente.pid')
     const variables = { PATH: process.env.PATH, FI_SENAL_SOCK: 'x', AGENTE: join(raiz, 'agente') }
     const corriendo = correr({ variables, detener: detener.signal })
-    await hasta(() => existsSync(pid) && readFileSync(pid, 'utf8') !== '')
+    await hasta(() => anotado(pid))
     detener.abort()
     expect(await corriendo).toMatchObject({ codigo: 130, ultima: '■ detenido por ti en la vuelta 1' })
     expect(vive(readFileSync(pid, 'utf8'))).toBe(false)
@@ -236,14 +278,26 @@ describe('fi-bucle: ciclo y paradas', () => {
 
   // Con sesión propia no los alcanza la señal al grupo.
   const SUELTO = `perl -MPOSIX -e 'POSIX::setsid(); open(F, ">", "$ENV{AGENTE}.pid"); print F $$; close F; sleep 60'`
-  it.each([
-    ['al terminar el agente', `${SUELTO} & sleep 2`, 0],
-    ['por tiempo', `${SUELTO} & sleep 60`, 124],
-  ])('cierra también a los hijos con sesión propia, %s', async (_caso, guion, codigo) => {
-    configurar(guion, 'true', { minutosAgente: 1 })
-    const variables = { PATH: process.env.PATH, FI_SENAL_SOCK: 'x', AGENTE: join(raiz, 'agente') }
-    expect((await correr({ variables, minutoMs: 4_000 })).codigo).toBe(codigo)
-    expect(vive(readFileSync(join(raiz, 'agente.pid'), 'utf8'))).toBe(false)
+  it('cierra también a los hijos con sesión propia, al terminar el agente', async () => {
+    configurar(`${SUELTO} & until [ -e "$AGENTE.sigue" ]; do sleep 0.05; done`, 'true')
+    const agente = join(raiz, 'agente')
+    const corriendo = correr({ variables: { PATH: process.env.PATH, FI_SENAL_SOCK: 'x', AGENTE: agente } })
+    await hasta(() => anotado(`${agente}.pid`))
+    // Muerto su padre ya no hay rastro del hijo: fi solo cierra a los que vio antes. La mirada en curso pudo empezar sin él.
+    const { hechas } = miradas
+    await hasta(() => miradas.hechas >= hechas + 2)
+    writeFileSync(`${agente}.sigue`, '')
+    expect((await corriendo).codigo).toBe(0)
+    expect(vive(readFileSync(`${agente}.pid`, 'utf8'))).toBe(false)
+  })
+
+  it('cierra también a los hijos con sesión propia, por tiempo', async () => {
+    configurar(`${SUELTO} & sleep 60`, 'true', { minutosAgente: 1 })
+    const agente = join(raiz, 'agente')
+    agotarElMinutoCuando(() => anotado(`${agente}.pid`))
+    const variables = { PATH: process.env.PATH, FI_SENAL_SOCK: 'x', AGENTE: agente }
+    expect((await correr({ variables })).codigo).toBe(124)
+    expect(vive(readFileSync(`${agente}.pid`, 'utf8'))).toBe(false)
   })
 
   it('⌃C mientras se calcula la huella no espera a git', async () => {
@@ -326,6 +380,15 @@ describe('fi-bucle: salida estructurada de Claude', () => {
     const reintento = { type: 'system', subtype: 'api_retry', error: 'rate_limit' }
     configurar(emitir(reintento, { type: 'result', is_error: true, result: 'Falló' }), 'true', {}, claude)
     expect((await correr()).ultima).toBe('✗ el agente se detuvo; parece límite de cuota')
+  })
+
+  it('un límite dicho por el error final es cuota; dicho por el agente, no', async () => {
+    const limite = "You've hit your session limit · resets 3:45pm"
+    configurar(emitir({ type: 'result', is_error: true, result: limite }), 'true', {}, claude)
+    expect((await correr()).ultima).toBe('✗ el agente se detuvo; parece límite de cuota')
+    const prosa = { type: 'assistant', message: { content: [{ type: 'text', text: limite }] } }
+    configurar(emitir(prosa, { type: 'result', is_error: true, result: 'Falló' }), 'true', {}, claude)
+    expect((await correr()).ultima).toBe('✗ el agente falló (informó un error)')
   })
 
   it('explica los permisos negados, sin repetir y hasta diez', async () => {

@@ -36,18 +36,22 @@ async function pidDelDaemon(path: string, entrada: string): Promise<number | nul
   return comando.endsWith('/termd.mjs') || comando.endsWith(` ${entrada}`) ? pid : null
 }
 
-/** Le pregunta al daemon por sus terminales y chats. Rechaza si no contesta a las dos cosas. */
+/** Le pregunta al daemon por sus terminales, chats y rutinas. Rechaza si no contesta a todo. */
 function estaOcupado(client: DaemonClient): Promise<boolean> {
   return new Promise((resolve, reject) => {
     let sesiones: boolean | undefined
     let chats: boolean | undefined
+    // Un daemon sin rutinas no las menciona.
+    let rutinas: boolean | undefined = client.hasCapability('routines') ? undefined : false
     const terminar = (concluir: () => void) => {
       clearTimeout(plazo)
       for (const baja of bajas) baja()
       concluir()
     }
     const revisar = () => {
-      if (sesiones !== undefined && chats !== undefined) terminar(() => resolve(sesiones! || chats!))
+      if (sesiones === undefined || chats === undefined || rutinas === undefined) return
+      const ocupado = sesiones || chats || rutinas
+      terminar(() => resolve(ocupado))
     }
     const plazo = setTimeout(() => terminar(() => reject(new Error('el daemon no contestó'))), CONSULTA_MS)
     const bajas = [
@@ -58,6 +62,11 @@ function estaOcupado(client: DaemonClient): Promise<boolean> {
       }),
       client.onChats((lista) => {
         chats = lista.some(({ estado }) => estado !== 'waiting')
+        revisar()
+      }),
+      client.onRoutines((estado) => {
+        // La que está corriendo; las demás esperan en disco al daemon siguiente.
+        rutinas = estado.rutinas.some(({ corriendo }) => corriendo)
         revisar()
       }),
       client.onError((error) => terminar(() => reject(error))),

@@ -3649,3 +3649,90 @@ test('un protocol-error retryable durante initialize conserva la posibilidad de 
     await fake.close()
   }
 })
+
+const HUELLA = 'a'.repeat(64)
+
+test('rutinas: con 3.13 se entregan y se piden; con 3.12 ni se ofrecen ni se envía nada', async () => {
+  const token = 'd4'.repeat(32)
+  for (const [minor, capabilities] of [
+    [13, ['request-response', 'sequenced-chat-replay', 'routines']],
+    [12, ['request-response', 'sequenced-chat-replay', 'session-attention']],
+  ] as const) {
+    const commands: FakeCommand[] = []
+    const fake = await startFakeDaemon(
+      'ec-rutinas-',
+      token,
+      [...capabilities],
+      (socket, id, command) => {
+        commands.push(command)
+        socket.write(encodeFrame({ t: 'response', id, ok: true }))
+        if (command.t === 'list' && minor === 13) socket.write(encodeFrame({ t: 'routines', rutinas: [], bandeja: [] }))
+      },
+      minor,
+    )
+    const subject = new DaemonClient(fake.path, token)
+    const onRoutines = vi.fn()
+    try {
+      await subject.connect()
+      const off = subject.onRoutines(onRoutines)
+      expect(subject.hasCapability('routines')).toBe(minor === 13)
+      subject.inboxSeen('0'.repeat(16))
+      if (minor === 12) {
+        await expect(subject.routineSet('p', 'r', HUELLA)).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' })
+        await expect(subject.routineRun('p', 'r', HUELLA)).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' })
+        subject.list()
+        await vi.waitFor(() => expect(commands).toEqual([{ t: 'list' }]))
+        expect(onRoutines).not.toHaveBeenCalled()
+      } else {
+        await subject.routineSet('p', 'r', null)
+        await subject.routineRun('p', 'r', HUELLA)
+        subject.list()
+        await vi.waitFor(() => expect(onRoutines).toHaveBeenCalledWith({ rutinas: [], bandeja: [] }))
+        expect(commands).toEqual([
+          { t: 'inbox-seen', id: '0'.repeat(16) },
+          { t: 'routine-set', proyecto: 'p', rutina: 'r', huella: null },
+          { t: 'routine-run', proyecto: 'p', rutina: 'r', huella: HUELLA },
+          { t: 'list' },
+        ])
+      }
+      off()
+    } finally {
+      subject.close()
+      await fake.close()
+    }
+  }
+})
+
+test('un daemon 3.12 que anuncia rutinas, o las manda sin negociarlas, incumple el protocolo', async () => {
+  const token = 'd4'.repeat(32)
+  const precoz = await startFakeDaemon(
+    'ec-rutinas-minor-',
+    token,
+    ['request-response', 'sequenced-chat-replay', 'routines'],
+    undefined,
+    12,
+  )
+  const uno = new DaemonClient(precoz.path, token)
+  const espontaneo = await startFakeDaemon(
+    'ec-rutinas-unasked-',
+    token,
+    ['request-response', 'sequenced-chat-replay'],
+    (socket) => socket.write(encodeFrame({ t: 'routines', rutinas: [], bandeja: [] })),
+  )
+  const otro = new DaemonClient(espontaneo.path, token)
+  const onError = vi.fn()
+  otro.onError(onError)
+  try {
+    await expect(uno.connect()).rejects.toThrow(/capabilities/)
+    await otro.connect()
+    otro.list()
+    await vi.waitFor(() =>
+      expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringMatching(/rutinas/) })),
+    )
+  } finally {
+    uno.close()
+    otro.close()
+    await precoz.close()
+    await espontaneo.close()
+  }
+})

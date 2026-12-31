@@ -212,13 +212,18 @@ export function useEspacio(contexto: ContextoEspacio) {
     return !lineaEscrita(sesion, deAhora?.find((estado) => estado.id === id) ?? null, Date.now())
   }, [])
 
-  useEffect(() => {
-    // Todo lo que se teclea pasa antes por aquí. Al menor cambio, la línea deja de ser la que fi escribió.
-    const tocar = (id: string | undefined) => {
+  /** Al menor cambio, la línea deja de ser la que fi escribió. */
+  const tocar = useCallback(
+    (id: string | undefined) => {
       const reabierta = id === undefined ? undefined : reabiertasRef.current.get(id)
       if (reabierta === undefined || reabierta.fase === 'enviada' || reabierta.tocada || esperaSuLinea(id!)) return
       anotarReabierta(id!, { tocada: true })
-    }
+    },
+    [anotarReabierta, esperaSuLinea],
+  )
+
+  useEffect(() => {
+    // Todo lo que se teclea pasa antes por aquí.
     const alEscribir = (evento: Event) => {
       if (!(evento.target instanceof Element) || evento.target.closest('.terminal-host') === null) return
       if (evento instanceof KeyboardEvent && !cambiaLaLinea(evento)) return
@@ -244,7 +249,7 @@ export function useEspacio(contexto: ContextoEspacio) {
       offPegar()
       offEnganchada()
     }
-  }, [anotarReabierta, enviar, esperaSuLinea])
+  }, [enviar, tocar])
 
   /** Escribe ya lo pendiente y sigue desde cero con lo que haya. */
   const renovar = useCallback(() => {
@@ -391,6 +396,8 @@ export function useEspacio(contexto: ContextoEspacio) {
       },
       reabriendo: () => reapertura.current !== null,
       esperaSuLinea,
+      /** fi va a escribir en ella algo que no pasa por el teclado. */
+      tocar,
       /** El usuario abre otra terminal; si es a mitad de una reapertura, puede confundirse con las suyas. */
       alCrear: (cwd: string) => void reapertura.current?.dudosas.add(cwd),
       /** El usuario la cerró: no vuelve al reabrir. */
@@ -420,6 +427,6 @@ export function useEspacio(contexto: ContextoEspacio) {
         }
       },
     }
-  }, [anotarReabierta, cambiarReabiertas, enviar, esperaSuLinea, reabrir, renovar, terminar])
+  }, [anotarReabierta, cambiarReabiertas, enviar, esperaSuLinea, reabrir, renovar, terminar, tocar])
   return { espacio, reabiertas }
 }

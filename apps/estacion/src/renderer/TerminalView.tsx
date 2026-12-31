@@ -9,6 +9,7 @@ import { citar } from './agentes.js'
 import { bytesDeBinario } from './binario.js'
 import { anotarLineaEnviada, esIntacta, leerBloques, publicarBloques } from './bloques-store.js'
 import { empezoAqui, trasDialogoNativo } from './guardia-teclas.js'
+import { crearInsercion, recibirDictado, trasElDictado } from './insertar-dictado.js'
 import { instalarBloques, type PintorBloques } from './pintor-bloques.js'
 import type { SalidaPedida } from './salida-terminal.js'
 import { crearFiltroSoloLectura } from './solo-lectura.js'
@@ -318,14 +319,36 @@ export function TerminalView({
       return false
     })
 
+    // Por la vía de pegado y sin preguntar: lo dictado es siempre una sola línea.
+    let dictando = false
+    const insercion = crearInsercion((texto) => {
+      dictando = true
+      term.paste(texto)
+      dictando = false
+    })
+    const offDictado = recibirDictado(sessionId, (texto) => {
+      // Sin enganchar, el daemon no admitiría lo que se le mande.
+      if (cerradaRef.current() || !attachedRef.current) return false
+      insercion.escribir(texto)
+      return true
+    })
+
     const puedeSalir = crearFiltroSoloLectura(term)
-    term.onData((data) => {
-      if (cerradaRef.current() && !puedeSalir(data)) return
+    const enviar = (data: string) => {
       if (data !== SALTO_SIN_ENVIAR && /[\r\n]/.test(data)) {
         bloques.lineaEnviada()
         anotarLineaEnviada(sessionId)
       }
       window.estacion.input(sessionId, data)
+    }
+    term.onData((data) => {
+      const automatica = puedeSalir(data)
+      if (cerradaRef.current() && !automatica) return
+      if (dictando || automatica) return enviar(data)
+      trasElDictado(sessionId, () => {
+        insercion.vaciar()
+        enviar(data)
+      })
     })
     // xterm emite la codificación legacy del ratón por onBinary, no por
     // onData. Sin esta línea ninguna TUI recibe un clic.
@@ -407,6 +430,8 @@ export function TerminalView({
 
     return () => {
       disposed = true
+      insercion.vaciar()
+      offDictado()
       window.removeEventListener('resize', onResize)
       host.removeEventListener('contextmenu', onContextMenu)
       host.removeEventListener('paste', onPaste, true)

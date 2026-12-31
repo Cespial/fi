@@ -3,7 +3,8 @@
 `npm run test:e2e:electron` compila el daemon y la aplicación y luego lanza el
 main real de Electron con Playwright. Cada ejecución usa `HOME` y `userData`
 privados, no hereda credenciales de providers y cierra explícitamente el daemon
-desacoplado y la PTY.
+desacoplado y la PTY. El daemon de prueba se niega a arrancar si algún dato suyo,
+también el `~/.termd` que migraría, cae fuera de la carpeta temporal.
 
 El gate usa la salida de `electron-vite` (`apps/estacion/out`) porque Playwright
 necesita controlar Electron mediante su puerto de automatización. El artefacto
@@ -26,8 +27,15 @@ selector de agentes con un guion del `HOME` aislado: ninguna CLI real se lanza.
 apunta), procesos, un bucle completo con agente falso y la reapertura tras
 reiniciar app y daemon con el mismo `HOME`.
 
+`rutinas.e2e.ts` activa una rutina con un agente falso en el daemon de producción: corre, deja la atención en el pie,
+abre su informe, se apaga al cambiar su definición y no se repite al relevar el daemon.
+
 `actualizacion.e2e.ts` abre fi contra un daemon de otro build (se borra su
 registro con la app cerrada): libre, lo releva; ocupado, avisa y no cierra nada.
+
+`dictado.e2e.ts` dicta con un guion en vez de `fi-dictado`: ninguna prueba abre
+el micrófono ni pide permiso (con `NODE_ENV=test`, sin ese guion no se ofrece
+dictar).
 
 La vista de chat propia está oculta por defecto; `agent-fake.e2e.ts` la enciende
 con `launchEstacion({ chatPropio: true })`, que escribe el `config.json` del

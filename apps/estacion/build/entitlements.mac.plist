@@ -8,5 +8,9 @@
   <true/>
   <key>com.apple.security.cs.disable-library-validation</key>
   <true/>
+  <!-- askForMediaAccess se pide desde este proceso, y Apple exige el permiso en quien lo pide: sin él, macOS lo termina.
+       https://developer.apple.com/documentation/avfoundation/requesting-authorization-to-capture-and-save-media -->
+  <key>com.apple.security.device.audio-input</key>
+  <true/>
 </dict>
 </plist>

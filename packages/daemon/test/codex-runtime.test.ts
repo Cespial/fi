@@ -269,6 +269,14 @@ describe('CodexRuntime', () => {
     })
   })
 
+  it('un Codex que tarda en decir su versión, como con el Mac cargado, no es uno que falta', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'estacion-codex-lento-'))
+    temporaryRoots.push(root)
+    const executable = join(root, 'codex-lento')
+    await writeFile(executable, "#!/bin/sh\nsleep 5.5\necho 'codex-cli 99.0.0'\n", { mode: 0o700 })
+    await expect(new CodexRuntime(executable).probe('native-compat')).resolves.toMatchObject({ available: true })
+  })
+
   it('traduce deltas y el mensaje final con IDs del app-server', () => {
     expect(
       translateCodexNotification({

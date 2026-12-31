@@ -17,6 +17,7 @@ import {
   PROMPT_PREGUNTA,
   PROMPT_TRABAJANDO,
 } from './helpers/escenas-capturas.js'
+import { exigirDatosAislados } from './helpers/datos-aislados.mjs'
 
 /** El build de producción falla si este marcador aparece dentro de termd.mjs. */
 export const E2E_FAKE_PROVIDER_MARKER = 'ESTACION_E2E_FAKE_PROVIDER_V1'
@@ -292,6 +293,7 @@ if (!userData) throw new Error('ESTACION_USER_DATA_DIR es obligatorio en E2E')
 await writeFile(join(userData, 'e2e-daemon.pid'), `${process.pid}\n`, { mode: 0o600 })
 
 try {
+  exigirDatosAislados()
   // main.ts ya posee el bootstrap supervisado. Su guarda VITEST evita que el
   // import dinámico arranque primero los runtimes de producción; se elimina
   // antes de construir la configuración que verá el runtime E2E.

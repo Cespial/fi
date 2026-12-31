@@ -8,7 +8,13 @@
       "flagModelo": "--model",
       "modelos": ["opus", "sonnet"]
     },
-    { "id": "codex", "nombre": "Codex", "comando": "codex", "integracion": "codex", "flagModelo": "--model" }
+    {
+      "id": "codex",
+      "nombre": "Codex",
+      "comando": "codex",
+      "integracion": "codex",
+      "flagModelo": "--model"
+    }
   ],
   "arranque": "Lee ~/notas/{proyecto}.md y mira el estado de {carpeta} con git status y los últimos commits. Dime en menos de 15 líneas qué se hizo último, qué espera mi decisión y qué propones. No cambies nada hasta que te responda.",
   "proyectos": [
@@ -17,9 +23,21 @@
       "nombre": "Sitio web",
       "carpeta": "~/proyectos/web",
       "procesos": [
-        { "id": "claude", "nombre": "Claude", "agente": "claude" },
-        { "id": "codex", "nombre": "Codex", "agente": "codex" },
-        { "id": "dev", "nombre": "servidor", "comando": "npm run dev" },
+        {
+          "id": "claude",
+          "nombre": "Claude",
+          "agente": "claude"
+        },
+        {
+          "id": "codex",
+          "nombre": "Codex",
+          "agente": "codex"
+        },
+        {
+          "id": "dev",
+          "nombre": "servidor",
+          "comando": "npm run dev"
+        },
         {
           "id": "registro",
           "nombre": "registro remoto",
@@ -36,7 +54,25 @@
           "verificar": "npm test",
           "vueltas": 5
         }
+      ],
+      "rutinas": [
+        {
+          "id": "sin-guardar",
+          "nombre": "Trabajo sin guardar",
+          "agente": "codex",
+          "cada": "4h",
+          "horario": "07:00-22:00",
+          "maximoDiario": 4,
+          "encargo": "Mira git status y git log -5. ¿Hay algo a medias que pida una decisión?"
+        }
       ]
     }
-  ]
+  ],
+  "dictado": {
+    "idioma": "es-MX",
+    "vocabulario": [],
+    "correcciones": {
+      "merch": "merge"
+    }
+  }
 }

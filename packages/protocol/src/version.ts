@@ -3,8 +3,8 @@
  * sí. La menor solo añade capacidades opcionales y se negocia hacia abajo.
  */
 export const PROTOCOL_MAJOR = 3
-/** 3.8 añade el estado de atención de las terminales y el texto sin enviar al crearlas (`session-attention`). 3.9, el encargo inicial de un agente (`create.arranque`). 3.10, cuál empieza con el encabezado de fi (`create.encabezado`). 3.11, la última línea que ejecutó una terminal (`last-command`). 3.12, el motivo `auth` en el estado de atención. */
-export const PROTOCOL_MINOR = 12
+/** 3.8 añade el estado de atención de las terminales y el texto sin enviar al crearlas (`session-attention`). 3.9, el encargo inicial de un agente (`create.arranque`). 3.10, cuál empieza con el encabezado de fi (`create.encabezado`). 3.11, la última línea que ejecutó una terminal (`last-command`). 3.12, el motivo `auth` en el estado de atención. 3.13, las rutinas y su bandeja (`routines`). */
+export const PROTOCOL_MINOR = 13
 
 /** Alias numérico conservado para consumidores anteriores del paquete. */
 export const PROTOCOL_VERSION = PROTOCOL_MAJOR

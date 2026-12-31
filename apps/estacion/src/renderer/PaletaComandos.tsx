@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { modoBucle } from '@estacion/protocol/proyectos'
 import {
   expandirCarpeta,
@@ -9,6 +9,17 @@ import {
 } from '../shared/config-tipos.js'
 import { comandoDeAgente } from './agentes.js'
 import { shortenPath } from './display-name.js'
+import {
+  claveDeRutina,
+  datosDeRutina,
+  filasDeBandeja,
+  filasDeRutina,
+  filasDeRutinas,
+  nombreDeRutina,
+  VERBOS,
+  type PropsBandeja,
+  type PropsRutinas,
+} from './filas-rutinas.js'
 import { filtrarComandos } from './paleta-filtro.js'
 import { lineaDeProceso, textoVisible } from './proyectos.js'
 
@@ -24,7 +35,7 @@ export interface ComandoPaleta {
   ejecutar: () => void
 }
 
-export type ModoPaleta = 'comandos' | 'agentes' | 'proyectos' | 'reanudar'
+export type ModoPaleta = 'comandos' | 'agentes' | 'proyectos' | 'reanudar' | 'rutinas' | 'bandeja'
 /** ↵ usa el panel con foco; ⌘↵, uno nuevo a la derecha. */
 export type Destino = 'foco' | 'derecha'
 
@@ -63,10 +74,14 @@ interface Props {
   deProyectos?: PropsProyectos
   /** Obligatorio con `modo: 'reanudar'`. */
   deReanudar?: PropsReanudar
+  /** Obligatorio con `modo: 'rutinas'`. */
+  deRutinas?: PropsRutinas
+  /** Obligatorio con `modo: 'bandeja'`. */
+  deBandeja?: PropsBandeja
 }
 
 /** Lo que tiene en común una fila, sea comando, agente, modelo, proyecto o proceso. */
-interface Fila {
+export interface Fila {
   id: string
   titulo: string
   detalle?: string
@@ -82,19 +97,31 @@ interface Fila {
   conInforme?: boolean
   /** Con → y Tab lleva a otro paso; con ↵ también, si no hay nada que ejecutar. */
   entrar?: () => void
+  /** Con ⌫ y el campo vacío: la quita de la lista, sin cerrar la paleta. */
+  descartar?: () => void
 }
 
+const VACIAS: Partial<Record<ModoPaleta, string>> = {
+  proyectos: 'Sin proyectos. Añádelos en ~/.fi/config.json',
+  rutinas: 'Sin rutinas. Añádelas a un proyecto en ~/.fi/config.json',
+  bandeja: 'Nada pendiente',
+}
 const REQUIERE_DAEMON = 'Requiere reiniciar el daemon de fi'
 const agenteAusente = (id: string | null) => `El agente «${id}» ya no está en la configuración`
 
 /** Una fila de la confirmación. `completo`: lo que dice el `title`, si no es el propio valor. */
-interface Dato {
+export interface Dato {
   nombre: string
   valor: string
   /** Lo escribió el usuario; lo que dice fi va en gris. */
   suyo?: boolean
   completo?: string
+  /** Se lee entero ahí mismo, con sus saltos de línea: lo que se acepta no puede quedar recortado. */
+  entero?: boolean
 }
+
+/** Como `textoVisible`, sin recortar ni juntar líneas. */
+const textoEntero = (texto: string) => texto.replace(/(?!\n)[\p{Cc}\p{Cf}]/gu, ' ')
 
 const contar = (n: number, una: string, varias: string) => `${n} ${n === 1 ? una : varias}`
 
@@ -216,6 +243,8 @@ function Contenido({
   idTitulo,
   deProyectos,
   deReanudar,
+  deRutinas,
+  deBandeja,
 }: Omit<Props, 'modo'> & { modo: ModoPaleta; idTitulo: string }) {
   const idLista = useId()
   const [consulta, setConsulta] = useState('')
@@ -224,10 +253,27 @@ function Contenido({
   const [agente, setAgente] = useState<AgenteConfig | null>(null)
   // En el modo de proyectos, el paso actual. Son ids: la configuración puede recargarse con la paleta abierta.
   const [dentro, setDentro] = useState<{ proyecto: string; bucle: string | null } | null>(null)
+  // En el modo de rutinas, la que se está leyendo y su definición de entonces: es la que se acepta.
+  const [leida, setLeida] = useState<{ clave: string; huella: string } | null>(null)
   const [sentido, setSentido] = useState<'avanza' | 'vuelve' | null>(null)
   const listaRef = useRef<HTMLDivElement>(null)
+  const idDatos = `${idLista}-datos`
+  const [noCabe, setNoCabe] = useState(false)
+  useEffect(() => {
+    const medir = requestAnimationFrame(() => {
+      const caja = document.getElementById(idDatos)
+      setNoCabe(caja !== null && caja.scrollHeight > caja.clientHeight)
+    })
+    return () => cancelAnimationFrame(medir)
+  }, [idDatos, leida])
+  const leerMas = (paso: 1 | -1) => {
+    const caja = document.getElementById(idDatos)
+    // Algo de la página anterior queda a la vista.
+    if (caja) caja.scrollTop += paso * 0.8 * caja.clientHeight
+  }
 
   const proyecto = deProyectos?.proyectos.find(({ id }) => id === dentro?.proyecto)
+  const rutina = deRutinas?.vistas.find((vista) => claveDeRutina(vista) === leida?.clave)
   const bucle = proyecto?.bucles.find(({ id }) => id === dentro?.bucle)
   const carpetaDe = ({ carpeta }: ProyectoConfig, home: string) =>
     textoVisible(shortenPath(expandirCarpeta(carpeta, home), home), 120)
@@ -235,7 +281,8 @@ function Contenido({
   if (deProyectos && proyecto && bucle) {
     const suAgente = agentes.find(({ id }) => id === bucle.agente)
     datos = datosDelBucle(bucle, carpetaDe(proyecto, deProyectos.home), suAgente)
-  } else if (modo === 'reanudar') {
+  } else if (deRutinas && rutina) datos = datosDeRutina(rutina, deRutinas.home)
+  else if (modo === 'reanudar') {
     datos = deReanudar?.terminales.map(({ nombre, comando }) => ({
       nombre: textoVisible(nombre, 64),
       valor: comando,
@@ -251,7 +298,8 @@ function Contenido({
     cambiar()
   }
   let volver: (() => void) | undefined
-  if (agente !== null) volver = () => cambiarPaso('vuelve', () => setAgente(null), agente.id)
+  if (rutina) volver = () => cambiarPaso('vuelve', () => setLeida(null), claveDeRutina(rutina))
+  else if (agente !== null) volver = () => cambiarPaso('vuelve', () => setAgente(null), agente.id)
   else if (proyecto && bucle) {
     volver = () => cambiarPaso('vuelve', () => setDentro({ proyecto: proyecto.id, bucle: null }), `bucle-${bucle.id}`)
   } else if (proyecto) volver = () => cambiarPaso('vuelve', () => setDentro(null), proyecto.id)
@@ -338,6 +386,22 @@ function Contenido({
         ejecutar: () => deReanudar?.onReanudar(ids),
       },
     ]
+  } else if (modo === 'bandeja') {
+    titulo = 'Bandeja'
+    prefijo = 'bandeja'
+    todas = deBandeja ? filasDeBandeja(deBandeja) : []
+  } else if (modo === 'rutinas') {
+    titulo = 'Rutinas'
+    prefijo = 'rutinas'
+    if (deRutinas && rutina && leida) {
+      titulo = nombreDeRutina(rutina)
+      prefijo = titulo
+      todas = filasDeRutina(deRutinas, rutina, leida.huella)
+    } else if (deRutinas) {
+      todas = filasDeRutinas(deRutinas, (vista) =>
+        cambiarPaso('avanza', () => setLeida({ clave: claveDeRutina(vista), huella: vista.huella })),
+      )
+    }
   } else if (modo === 'proyectos') {
     titulo = 'Proyectos'
     prefijo = 'proyectos'
@@ -416,9 +480,14 @@ function Contenido({
 
     if (event.key === 'ArrowDown') mover(1)
     else if (event.key === 'ArrowUp') mover(-1)
+    else if (event.key === 'PageDown' && datos) leerMas(1)
+    else if (event.key === 'PageUp' && datos) leerMas(-1)
     else if (event.key === 'Enter') {
       // Mantener ↵ no atraviesa pasos: el siguiente puede ser arrancar un bucle.
       if (!event.repeat) ejecutar(elegida, event.metaKey, event.altKey)
+    } else if (event.key === 'Backspace' && value === '' && elegida?.descartar) {
+      // Mantenerla vaciaría la bandeja sin leerla.
+      if (!event.repeat) elegida.descartar()
     } else if (event.key === 'Escape') (volver ?? onCerrar)()
     else if (event.key === 'Tab') {
       if (!event.shiftKey) entrar?.()
@@ -431,13 +500,16 @@ function Contenido({
   const pistas: Array<[texto: string, pulsar: () => void]> = []
   if (elegida !== undefined) {
     const { ejecutar: accion, conCmd, conInforme } = elegida
-    const verbo = modo === 'reanudar' ? 'reanudar' : bucle ? 'iniciar' : 'abrir'
+    const deRutina = rutina && VERBOS[elegida.id]
+    const verbo = deRutina ?? (modo === 'reanudar' ? 'reanudar' : bucle ? 'iniciar' : 'abrir')
     pistas.push([`↵ ${verbo}`, () => ejecutar(elegida, false)])
     if (accion && conCmd !== false) pistas.push(['⌘↵ al lado', () => ejecutar(elegida, true)])
     if (conInforme) pistas.push(['⌥↵ sin informe', () => ejecutar(elegida, false, true)])
+    if (elegida.descartar) pistas.push(['⌫ visto', elegida.descartar])
     // Donde ↵ ya entra, no hace falta decirlo dos veces.
     if (accion && entrar) pistas.push(['→ modelo', entrar])
   }
+  if (rutina && noCabe) pistas.push(['fn↓ leer más', () => leerMas(1)])
   if (volver !== undefined) pistas.push(['← volver', volver])
 
   const pintarFila = (fila: Fila) => {
@@ -451,7 +523,7 @@ function Contenido({
         className="paleta-item"
         tabIndex={-1}
         aria-label={[fila.titulo, fila.detalle, fila.estado].filter((parte) => parte !== undefined).join(', ')}
-        aria-describedby={datos && `${idLista}-datos`}
+        aria-describedby={datos && idDatos}
         aria-selected={esElegida}
         aria-disabled={fila.deshabilitado || undefined}
         onMouseMove={() => {
@@ -505,9 +577,9 @@ function Contenido({
           onKeyDown={alTeclear}
         />
       </div>
-      {todas.length === 0 && modo === 'proyectos' ? (
+      {todas.length === 0 && modo in VACIAS ? (
         <p className="paleta-vacia" role="status">
-          Sin proyectos. Añádelos en ~/.fi/config.json
+          {VACIAS[modo]}
         </p>
       ) : filas.length === 0 ? (
         <p className="paleta-vacia" role="status">
@@ -527,12 +599,15 @@ function Contenido({
         </div>
       )}
       {datos !== undefined && (
-        <dl id={`${idLista}-datos`} className="paleta-datos">
-          {datos.map(({ nombre, valor, completo = valor, suyo }, indice) => (
+        <dl id={idDatos} className="paleta-datos">
+          {datos.map(({ nombre, valor, completo = valor, suyo, entero }, indice) => (
             <div key={indice}>
               <dt>{nombre}</dt>
-              <dd className={suyo ? 'suyo' : undefined} title={textoVisible(completo, 2_048)}>
-                {textoVisible(valor, 400)}
+              <dd
+                className={[suyo && 'suyo', entero && 'entero'].filter(Boolean).join(' ') || undefined}
+                title={entero ? undefined : textoVisible(completo, 2_048)}
+              >
+                {entero ? textoEntero(valor) : textoVisible(valor, 400)}
               </dd>
             </div>
           ))}

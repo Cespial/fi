@@ -106,6 +106,32 @@ describe('preload sandboxed', () => {
     vi.clearAllMocks()
   })
 
+  it('rutinas: órdenes con respuesta, y un estado inválido no llega al renderer', async () => {
+    const api = electron.api()
+    const huella = 'a'.repeat(64)
+    electron.ipcRenderer.invoke.mockResolvedValue({ ok: true })
+    await api.activarRutina('p', 'r', null)
+    await api.correrRutina('p', 'r', huella)
+    api.bandejaVista(ID)
+    expect(electron.ipcRenderer.invoke.mock.calls).toEqual([
+      ['estacion:rutina-activar', 'p', 'r', null],
+      ['estacion:rutina-correr', 'p', 'r', huella],
+    ])
+    expect(electron.ipcRenderer.send).toHaveBeenCalledWith('estacion:bandeja-vista', ID)
+    electron.ipcRenderer.invoke.mockResolvedValue({
+      ok: false,
+      error: { message: 'tope de hoy', code: 'UNKNOWN_RESOURCE', retryable: false },
+    })
+    await expect(api.correrRutina('p', 'r', huella)).rejects.toThrow('tope de hoy')
+
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const cb = vi.fn()
+    api.onRutinas(cb)
+    emit('estacion:rutinas', { rutinas: [{}], bandeja: [] })
+    emit('estacion:rutinas', { rutinas: [], bandeja: [] })
+    expect(cb.mock.calls).toEqual([[{ rutinas: [], bandeja: [] }]])
+  })
+
   it('expone una sola API y valida cada comando antes de enviarlo', async () => {
     const api = electron.api()
     expect(api).toBeDefined()
@@ -145,6 +171,11 @@ describe('preload sandboxed', () => {
     api.abrirUrl('https://example.com')
     api.menuContextual(true)
     api.menuFila('chat', ID)
+    api.dictadoEmpezar(1, false, 'main')
+    api.dictadoTerminar(1)
+    api.dictadoCancelar(1)
+    expect(electron.ipcRenderer.send).toHaveBeenCalledWith('estacion:dictado-empezar', 1, false, 'main')
+    expect(() => api.dictadoEmpezar(1, false, 'con espacio')).toThrow(/argumentos IPC inválidos/)
 
     expect(electron.ipcRenderer.send).toHaveBeenCalledWith('estacion:chat-suscribir', ID, null)
     expect(electron.ipcRenderer.send).toHaveBeenCalledWith('estacion:chat-suscribir', ID, 9)
@@ -465,6 +496,8 @@ describe('preload sandboxed', () => {
     await expect(api.elegirDirectorio()).rejects.toThrow(/respuesta inválida/)
     electron.ipcRenderer.invoke.mockResolvedValueOnce(true)
     await expect(api.actualizacionPendiente()).resolves.toBe(true)
+    electron.ipcRenderer.invoke.mockResolvedValueOnce('sí')
+    await expect(api.dictadoDisponible()).resolves.toBe(false)
     electron.ipcRenderer.invoke.mockResolvedValueOnce('sí')
     await expect(api.actualizacionPendiente()).rejects.toThrow(/respuesta inválida/)
   })

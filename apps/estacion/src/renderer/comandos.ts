@@ -12,12 +12,18 @@ export interface ContextoComandos {
   ampliado: boolean
   /** Hay alguna terminal a la que ir con ⌘U. */
   hayAtencion: boolean
+  /** Lo que espera una decisión en la bandeja. */
+  pendientes: number
+  /** Rutinas definidas; 0 también con un daemon que no las tiene. */
+  rutinas: number
   /** Terminales reabiertas con su agente escrito e intacto; `abrirReanudar` lleva a la confirmación. */
   reanudables: number
   /** Vuelve a escribir, sin Enter, el agente guardado en la terminal con foco; `null` = nada que reanudar. */
   reanudarAgente: (() => void) | null
   /** Lleva a la confirmación; `null` = no hay ninguna actualización a medias. */
   terminarActualizacion: (() => void) | null
+  /** Empieza a dictar con las manos libres; `null` = aquí no se puede. */
+  dictar: (() => void) | null
   ordenChats: 'recencia' | 'proyecto'
   hayChats: boolean
   puedeRevisarDiff: boolean
@@ -25,6 +31,8 @@ export interface ContextoComandos {
   abrirSelectorAgentes: () => void
   abrirSelectorProyectos: () => void
   abrirReanudar: () => void
+  abrirBandeja: () => void
+  abrirRutinas: () => void
   revisarDiff: () => void
   cambiarOrdenChats: () => void
 }
@@ -54,6 +62,11 @@ export function construirComandos(ctx: ContextoComandos): ComandoPaleta[] {
     palabras: ['procesos', 'bucles'],
     ejecutar: ctx.abrirSelectorProyectos,
   })
+  ofrecer(ctx.pendientes > 0, 'bandeja', `Bandeja (${ctx.pendientes})…`, {
+    palabras: ['pendientes'],
+    ejecutar: ctx.abrirBandeja,
+  })
+  ofrecer(conectado && ctx.rutinas > 0, 'rutinas', 'Rutinas…', { ejecutar: ctx.abrirRutinas })
   ofrecer(conectado, 'nueva-terminal', 'Nueva terminal', { atajo: '⌘T' })
   ofrecer(puedeDividir, 'dividir-derecha', 'Dividir a la derecha', { atajo: '⌘D', palabras: ['panel'] })
   ofrecer(puedeDividir, 'dividir-abajo', 'Dividir abajo', { atajo: '⇧⌘D', palabras: ['panel'] })
@@ -64,6 +77,13 @@ export function construirComandos(ctx: ContextoComandos): ComandoPaleta[] {
   ofrecer(conPaneles, 'cerrar-panel', 'Cerrar panel', { atajo: '⌥⌘W' })
   ofrecer(ctx.hayAtencion, 'siguiente-atencion', 'Siguiente que te necesita', { atajo: '⌘U', palabras: ['atención'] })
   ofrecer(enTerminal, 'buscar', 'Buscar…', { atajo: '⌘F' })
+  if (ctx.dictar !== null) {
+    ofrecer(enTerminal && conectado, 'dictar', 'Dictar', {
+      atajo: '⌘ derecha',
+      palabras: ['voz', 'micrófono'],
+      ejecutar: ctx.dictar,
+    })
+  }
   ofrecer(enTerminal, 'limpiar', 'Limpiar pantalla', { atajo: '⌘L', palabras: ['clear', 'borrar'] })
   ofrecer(true, 'alternar-sidebar', 'Barra lateral', { atajo: '⌘B', palabras: ['sidebar', 'mostrar', 'ocultar'] })
   ofrecer(enTerminal, 'matar', 'Terminar proceso', { atajo: '⌘W', palabras: ['matar', 'cerrar'] })

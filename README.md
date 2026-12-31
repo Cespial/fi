@@ -19,6 +19,9 @@ y desaparece.
   decisión y qué propone.
 - **Construir → verificar → corregir.** `fi-bucle` corre el agente, luego tus pruebas, y le devuelve el error
   hasta que pasen o se acaben las vueltas.
+- **Escribe lo que dictas.** Mantén `⌘` derecha, habla y suelta. Se transcribe en tu Mac, conoce tus términos y nunca
+  envía por ti.
+- **Rutinas que solo leen.** Un agente revisa algo cada cierto tiempo y te deja en la bandeja lo que pide una decisión.
 - **No ejecuta nada por su cuenta.** Tras reiniciar, cada terminal vuelve a su carpeta con el comando escrito.
 - **Las terminales sobreviven a la ventana.** Viven en un proceso aparte: cierra fi y tus agentes siguen.
 
@@ -40,23 +43,24 @@ La app queda sin firmar ni notarizar. Para desarrollo: `npm run dev`.
 
 ## Teclas
 
-|            |                                     |
-| ---------- | ----------------------------------- |
-| `⌘K`       | comandos                            |
-| `⌘P`       | proyectos                           |
-| `⌘J`       | abrir un agente                     |
-| `⌘D` `⇧⌘D` | dividir a la derecha, abajo         |
-| `⌘U`       | ir a quien te necesita              |
-| `⌘↑` `⌘↓`  | comando anterior, siguiente         |
-| `⇧⌘C`      | copiar la salida del último comando |
-| `⌥⌘R`      | repetir el último comando al lado   |
+|             |                                     |
+| ----------- | ----------------------------------- |
+| `⌘K`        | comandos                            |
+| `⌘P`        | proyectos                           |
+| `⌘J`        | abrir un agente                     |
+| `⌘D` `⇧⌘D`  | dividir a la derecha, abajo         |
+| `⌘` derecha | dictar, mientras la mantienes       |
+| `⌘U`        | ir a quien te necesita              |
+| `⌘↑` `⌘↓`   | comando anterior, siguiente         |
+| `⇧⌘C`       | copiar la salida del último comando |
+| `⌥⌘R`       | repetir el último comando al lado   |
 
 El resto está en la [guía](docs/GUIA.md).
 
 ## Configurar
 
 Un archivo, `~/.fi/config.json`, que se recarga solo. Hay un [ejemplo](ejemplos/config.json) con agentes,
-un proyecto y un bucle.
+un proyecto, un bucle y una rutina.
 
 ## Cómo está hecha
 
@@ -80,7 +84,8 @@ npm run test:e2e:electron  # la app de verdad, sin quitarte el foco
 
 ## Límites
 
-Lo mejor de fi depende de zsh. No está firmada. Con Codex solo se sabe que pide atención, no por qué. Es un
+Lo mejor de fi depende de zsh. No está firmada. Dictar pide macOS 26, y el permiso de micrófono es de toda la app, no
+solo del dictado ([detalle](docs/GUIA.md#límites-conocidos)). Con Codex solo se sabe que pide atención, no por qué. Es un
 proyecto de una persona, hecho con agentes, y todavía joven.
 
 El aspecto le debe mucho a [fx](https://fx.sh), de Vercel Labs. fi no está afiliada a Vercel, Anthropic ni OpenAI.

@@ -18,15 +18,15 @@ export interface Log {
 }
 
 /**
- * Carpeta de una corrida. Crearla puede fallar; después, un disco lleno no
- * detiene el bucle: se avisa una vez y se deja de escribir.
+ * Carpeta de una corrida, de un bucle o de una rutina. Crearla puede fallar; después, un disco lleno no
+ * la detiene: se avisa una vez y se deja de escribir.
  */
 export class Registro {
   readonly carpeta: string
   readonly #alFallar: (motivo: string) => void
   #roto = false
 
-  constructor(base: string, ahora: Date, encargo: string, alFallar: (motivo: string) => void) {
+  constructor(base: string, ahora: Date, encargo: string, alFallar: (motivo: string) => void, maximo = MAX_CORRIDAS) {
     this.#alFallar = alFallar
     mkdirSync(base, { recursive: true, mode: 0o700 })
     this.carpeta = this.#crear(join(base, marcaDeTiempo(ahora)))
@@ -35,7 +35,7 @@ export class Registro {
       .filter((entrada) => entrada.isDirectory() && CORRIDA.test(entrada.name))
       .map(({ name }) => name)
       .sort()
-    for (const vieja of corridas.slice(0, -MAX_CORRIDAS)) rmSync(join(base, vieja), { recursive: true, force: true })
+    for (const vieja of corridas.slice(0, -maximo)) rmSync(join(base, vieja), { recursive: true, force: true })
   }
 
   /** Dos corridas del mismo bucle pueden empezar en el mismo segundo. */

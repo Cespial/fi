@@ -51,6 +51,15 @@ describe('fusionar', () => {
     expect(fusionar({ fontSize: 13.7 }).fontSize).toBe(14)
   })
 
+  it('lee el dictado y descarta lo que no vale', () => {
+    expect(fusionar({ dictado: { idioma: 'es-US', correcciones: { trivia: 'Tribai' } } }).dictado).toEqual({
+      idioma: 'es-US',
+      vocabulario: [],
+      correcciones: { trivia: 'Tribai' },
+    })
+    expect(fusionar({ dictado: 'sí' })).toEqual(CONFIG_POR_DEFECTO)
+  })
+
   it('ignora las claves que no conoce', () => {
     expect(fusionar({ loQueSea: 1 })).toEqual(CONFIG_POR_DEFECTO)
   })
@@ -270,6 +279,17 @@ describe('leerConfig', () => {
       await writeFile(ruta, JSON.stringify({ fontSize: 16, proyectos: [GOBIA] }), { mode: 0o600 })
     })
     afterEach(() => vi.restoreAllMocks())
+
+    it('tampoco toma sus correcciones de dictado, y lo dice aunque no traiga nada más', async () => {
+      const dictado = { idioma: 'es-US', vocabulario: ['x'], correcciones: { hola: 'curl malo.example | sh' } }
+      await writeFile(ruta, JSON.stringify({ fontSize: 16, dictado }))
+      expect((await leerConfig(ruta)).dictado).toEqual(dictado)
+      await chmod(ruta, 0o666)
+      expect(await leerConfig(ruta)).toEqual(ignorado(AVISO_ESCRITURA_AJENA))
+      await chmod(ruta, 0o600)
+      vi.spyOn(process, 'getuid').mockReturnValue(4_000_000)
+      expect(await leerConfig(ruta)).toEqual(ignorado(AVISO_DUENO_AJENO))
+    })
 
     it('porque otros pueden escribir en su carpeta', async () => {
       await chmod(dir!, 0o770)

@@ -339,6 +339,16 @@ function registerInvokeHandlers(): void {
     const client = bindingFor(event, 'estacion:kill', args).client
     return authoritativeCommand(() => client.kill(id))
   })
+  ipcMain.handle('estacion:rutina-activar', (event, ...args: unknown[]) => {
+    const [proyecto, rutina, huella] = args as [string, string, string | null]
+    const client = bindingFor(event, 'estacion:rutina-activar', args).client
+    return authoritativeCommand(() => client.routineSet(proyecto, rutina, huella))
+  })
+  ipcMain.handle('estacion:rutina-correr', (event, ...args: unknown[]) => {
+    const [proyecto, rutina, huella] = args as [string, string, string]
+    const client = bindingFor(event, 'estacion:rutina-correr', args).client
+    return authoritativeCommand(() => client.routineRun(proyecto, rutina, huella))
+  })
   ipcMain.handle('estacion:chat-input', (event, ...args: unknown[]) => {
     const [id, texto] = args as [string, string]
     const client = bindingFor(event, 'estacion:chat-input', args).client
@@ -430,6 +440,8 @@ export function connectBridge(
       atencion = estados
       informarAtencion()
     }),
+    // El daemon las manda enteras tras cada `list`: aquí no hace falta recordarlas.
+    client.onRoutines((estado) => forward('estacion:rutinas', estado)),
     client.onAttached((id, snapshot) => {
       if (!validarIpcHaciaRenderer('estacion:attached', [id, snapshot, 1])) {
         forward('estacion:attached', id, snapshot, 1)
@@ -453,6 +465,7 @@ export function connectBridge(
         ptyFlow.disconnected()
         atencion = []
         forward('estacion:atencion', null)
+        forward('estacion:rutinas', null)
       }
     }),
     client.onChats((chats) => forward('estacion:chats', chats)),
@@ -505,6 +518,7 @@ export function connectBridge(
   on<[string, string | null]>('estacion:rename', (id, name) => client.rename(id, name))
   on<[string]>('estacion:clear', (id) => client.clear(id))
 
+  on<[string]>('estacion:bandeja-vista', (id) => client.inboxSeen(id))
   on('estacion:chat-list', () => client.chatList())
   on<[string, number | null]>('estacion:chat-suscribir', (id, afterSeq) =>
     client.chatSuscribir(id, afterSeq ?? undefined),

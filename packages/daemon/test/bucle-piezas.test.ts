@@ -287,7 +287,27 @@ describe('texto', () => {
     [3_900_000, '1 h 5 min'],
   ])('duración de %i ms', (ms, esperada) => expect(duracion(ms)).toBe(esperada))
 
-  it.each(['Usage limit reached', 'HTTP 429', 'llegó al límite', 'insufficient_quota'])('cuota: %s', (texto) =>
-    expect(pareceCuota(texto)).toBe(true),
-  )
+  // Los de Claude, de code.claude.com/docs/en/errors; los de Codex, de codex-rs/protocol/src/error.rs.
+  it.each([
+    "You've hit your session limit · resets 3:45pm",
+    "You've hit your team's shared budget · ask your admin",
+    'API Error: Request rejected (429) · this may be a temporary capacity issue.',
+    'Credit balance is too low',
+    'Claude usage limit reached',
+    'algo antes\nERROR: You’ve hit your usage limit. Try again later.',
+    'ERROR: You hit your spend cap set in your workspace.',
+    'ERROR: Your workspace is out of credits. Add credits to continue.',
+    'ERROR: Quota exceeded. Check your plan and billing details.',
+    'ERROR: Your API key has reached its spend limit.',
+    'ERROR: exceeded retry limit, last status: 429 Too Many Requests',
+    'ERROR: rate limit exceeded: espera',
+  ])('cuota: %s', (texto) => expect(pareceCuota(texto)).toBe(true))
+
+  it.each([
+    'llegó al límite de memoria',
+    'El rate limit de la API devuelve 429 y hay una quota por usuario',
+    'La prueba «You have hit your limit» falla',
+    'API Error: Server is temporarily limiting requests (not your usage limit)',
+    'ERROR: exceeded retry limit, last status: 500 Internal Server Error',
+  ])('no es cuota: %s', (texto) => expect(pareceCuota(texto)).toBe(false))
 })

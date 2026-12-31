@@ -53,9 +53,28 @@ Corrige la causa. No cambies ni desactives la verificación.
 `
 }
 
-export function pareceCuota(texto: string): boolean {
-  return /usage limit|rate limit|quota|límite|\b429\b/i.test(texto)
+/**
+ * Un error de límite de uso, tal como lo escriben Claude y Codex, al empezar una
+ * línea. Solo para sus errores: un agente también puede hablar de límites.
+ */
+export function pareceCuota(errores: string): boolean {
+  return CUOTA.test(errores)
 }
+
+const CUOTA = new RegExp(
+  `^(?:(?:\\w+ )?error: *)?(?:${[
+    "you(?:['’]ve)? hit your .*\\b(?:limit|budget|cap)\\b",
+    'request rejected \\(429\\)',
+    'credit balance is too low',
+    '(?:claude (?:ai )?)?(?:usage|spend) limit reached',
+    'quota exceeded',
+    'your workspace is out of credits',
+    'your api \\w+ has reached its spend limit',
+    'exceeded retry limit, last status: 429',
+    'rate limit exceeded',
+  ].join('|')})`,
+  'im',
+)
 
 /** Comando visible del agente, sin las banderas de formato que solo le importan a `fi-bucle`. */
 export function comandoVisible(agente: AgenteConfig, modo: readonly string[]): string {
@@ -97,6 +116,11 @@ export class LectorClaude {
 
   get denegados(): string[] {
     return [...new Set(this.#denegados.values())]
+  }
+
+  /** Lo último que dijo el agente: ahí va el veredicto de una rutina. */
+  get ultimoTexto(): string {
+    return this.#ultimoTexto
   }
 
   recibir(texto: string): void {
@@ -150,7 +174,9 @@ export class LectorClaude {
     if (!this.esError) return
     const errores = Array.isArray(mensaje.errors) ? mensaje.errors : []
     for (const texto of [mensaje.result, ...errores]) {
-      if (typeof texto === 'string' && texto !== this.#ultimoTexto) this.#decir(texto)
+      if (typeof texto !== 'string') continue
+      this.cuota ||= pareceCuota(texto)
+      if (texto !== this.#ultimoTexto) this.#decir(texto)
     }
   }
 

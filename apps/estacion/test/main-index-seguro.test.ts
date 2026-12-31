@@ -191,6 +191,7 @@ const dependencies = vi.hoisted(() => {
       return vi.fn()
     })
     onAttention = vi.fn(() => vi.fn())
+    onRoutines = vi.fn(() => vi.fn())
     onSessions = vi.fn(() => vi.fn())
     list = vi.fn()
     close = vi.fn()
@@ -247,6 +248,11 @@ const migracion = vi.hoisted(() => ({
   migrarConfig: vi.fn(async () => undefined),
 }))
 
+const dictado = vi.hoisted(() => ({
+  dictadoDisponible: vi.fn(() => true),
+  conectarDictado: vi.fn((_esSuya: unknown, _config: unknown, _enviar: (evento: unknown) => void) => vi.fn()),
+}))
+
 vi.mock('electron', () => ({
   app: electron.app,
   BrowserWindow: electron.BrowserWindow,
@@ -277,6 +283,7 @@ vi.mock('../src/main/config.js', () => ({
   vigilarConfig: dependencies.vigilarConfig,
 }))
 vi.mock('../src/main/migracion-fi.js', () => migracion)
+vi.mock('../src/main/conectar-dictado.js', () => dictado)
 vi.mock('../src/main/supervisor.js', () => ({ crearSupervisor: dependencies.crearSupervisor }))
 
 function emit(target: Map<string, Set<Listener>>, name: string, ...args: unknown[]): void {
@@ -412,6 +419,14 @@ describe('entrypoint Electron endurecido', () => {
     await expect(invoke('estacion:elegir-directorio', trustedEvent)).resolves.toBeNull()
     electron.BrowserWindow.fromWebContents.mockReturnValueOnce(null)
     await expect(invoke('estacion:elegir-directorio', trustedEvent)).rejects.toThrow(/ya no existe/)
+
+    expect(invoke('estacion:dictado-disponible', trustedEvent)).toBe(true)
+    expect(() => invoke('estacion:dictado-disponible', { sender: destroyed, senderFrame: {} })).toThrow(/no autorizado/)
+    // El renderer sigue sin permisos: el micrófono es del proceso principal.
+    session.permissionRequest?.({}, 'media', (allowed: unknown) => expect(allowed).toBe(false))
+    const enviarDictado = dictado.conectarDictado.mock.calls[0]![2]
+    enviarDictado({ id: 1, t: 'escuchando' })
+    expect(contents.send).toHaveBeenCalledWith('estacion:dictado', { id: 1, t: 'escuchando' })
 
     await expect(invoke('estacion:actualizacion-pendiente', trustedEvent)).resolves.toBe(true)
     await expect(invoke('estacion:actualizacion-terminar', trustedEvent)).resolves.toEqual({ ok: true })

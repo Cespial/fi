@@ -83,6 +83,40 @@
   background: transparent;
 }
 
+/* Lo que se va dictando. No es un diálogo: se ve desde que existe y nunca toma el foco. */
+.franja-dictado {
+  z-index: 2;
+  display: flex;
+  opacity: 1;
+  animation: terminal-aparecer var(--dur-1) var(--curva-salida);
+}
+.franja-dictado .franja-barra {
+  left: calc(var(--e-4) - 10px);
+}
+/* Cinco renglones; de lo más largo se ve el final. */
+.dictado-texto {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  min-height: var(--l-11);
+  max-height: calc(5 * var(--l-11));
+  overflow: hidden;
+}
+.dictado-texto p {
+  flex: none;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.dictado-texto b {
+  color: var(--texto);
+  font-weight: var(--peso-normal);
+}
+@media (prefers-reduced-motion: reduce) {
+  .franja-dictado {
+    animation: none;
+  }
+}
+
 .franja-campo {
   position: relative;
   display: flex;
@@ -131,6 +165,11 @@
 .franja-detalle {
   margin: 0;
   overflow-wrap: anywhere;
+}
+/* Un dictado largo no empuja la pista fuera de la vista. */
+#confirmacion-detalle {
+  max-height: calc(10 * var(--l-11));
+  overflow-y: auto;
 }
 .franja-error {
   color: var(--texto);
@@ -254,6 +293,10 @@
   overflow-wrap: anywhere;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
+}
+.paleta-datos dd.entero {
+  display: block;
+  white-space: pre-wrap;
 }
 .paleta-datos dd.suyo {
   color: var(--texto);

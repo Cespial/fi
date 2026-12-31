@@ -25,6 +25,9 @@ export async function findPackagedApp() {
   throw new Error(`no se encontró fi.app bajo ${output}`)
 }
 
+/** Falta si se compiló sin el SDK de macOS 26. */
+export const dictadoCompilado = resolve(root, 'apps/estacion/dictado/dist/fi-dictado')
+
 export function packagedPaths(appPath) {
   const contents = join(appPath, 'Contents')
   const resources = join(contents, 'Resources')
@@ -36,6 +39,7 @@ export function packagedPaths(appPath) {
     resources,
     asar: join(resources, 'app.asar'),
     executable: join(contents, 'MacOS', 'fi'),
+    dictado: join(resources, 'dictado', 'fi-dictado'),
     daemon,
     daemonEntry: join(daemon, 'termd.mjs'),
     claudeHelperEntry: join(daemon, 'claude-helper.mjs'),

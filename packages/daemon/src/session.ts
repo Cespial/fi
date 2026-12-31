@@ -53,7 +53,7 @@ function esRespuestaAutomatica(data: string | Uint8Array): boolean {
  * DECRQSS). Más estricto que `esRespuestaAutomatica`, porque puede descartarse:
  * un pegado y las flechas también empiezan por `ESC [`.
  */
-function esRespuestaAConsulta(data: string | Uint8Array): boolean {
+export function esRespuestaAConsulta(data: string | Uint8Array): boolean {
   if (data.length > 256) return false
   const texto = typeof data === 'string' ? data : Buffer.from(data).toString('latin1')
   // eslint-disable-next-line no-control-regex -- son secuencias de control.

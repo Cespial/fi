@@ -1,11 +1,12 @@
 import { execFile } from 'node:child_process'
 import { constants } from 'node:fs'
 import { access, readFile, readdir, stat } from 'node:fs/promises'
+import { release } from 'node:os'
 import { basename, join } from 'node:path'
 import { promisify } from 'node:util'
 import { extractFile, listPackage } from '@electron/asar'
 import electronFuses from '@electron/fuses'
-import { findPackagedApp, packagedPaths, root } from './packaging-paths.mjs'
+import { dictadoCompilado, findPackagedApp, packagedPaths, root } from './packaging-paths.mjs'
 
 const execFileAsync = promisify(execFile)
 const { FuseV1Options, getCurrentFuseWire } = electronFuses
@@ -87,6 +88,10 @@ for (const [key, expected] of [
   ['CFBundleDisplayName', 'fi'],
   ['CFBundleExecutable', 'fi'],
   ['CFBundleIconFile', 'icon.icns'],
+  [
+    'NSMicrophoneUsageDescription',
+    'Para escribir en la terminal lo que dictas. El audio se transcribe en este Mac y no se guarda.',
+  ],
 ]) {
   const { value } = await plistString(paths.infoPlist, key)
   if (value !== expected) throw new Error(`${key} es ${value}; se esperaba ${expected}`)
@@ -211,6 +216,9 @@ if (
 ) {
   throw new Error('el launcher empaquetado no aplica aislamiento de userData, override y entorno mínimo')
 }
+if (/getPath\((["'`])home\1\)/.test(mainSource)) {
+  throw new Error('el main empaquetado usa getPath("home"), que en macOS ignora HOME: los smoke tocarían datos reales')
+}
 if (!preloadSource.includes('require("electron")')) {
   throw new Error('el preload empaquetado no es CommonJS compatible con sandbox')
 }
@@ -254,5 +262,73 @@ if (uso.code !== 2 || !String(uso.stdout).includes('uso: fi-bucle <proyecto>/<bu
   throw new Error('fi-bucle empaquetado no arranca por sí solo')
 }
 
+const MICROFONO = 'com.apple.security.device.audio-input'
+
+async function firmaDe(path) {
+  const { stderr: firma } = await execFileAsync('/usr/bin/codesign', ['--display', '--verbose=4', path])
+  const { stdout } = await execFileAsync('/usr/bin/codesign', ['--display', '--entitlements', '-', '--xml', path])
+  return { firma, permisos: [...stdout.matchAll(/<key>([^<]+)<\/key>/g)].map(([, clave]) => clave) }
+}
+
+/** Quién puede abrir el micrófono con hardened runtime: `fi-dictado` y el proceso que lo pide; nadie más. */
+async function inspeccionarMicrofono() {
+  const { firma, permisos } = await firmaDe(paths.executable)
+  const endurecido = /flags=.*runtime/.test(firma)
+  // Sin firma de verdad, fi va sin hardened runtime ni permisos, y macOS no los exige.
+  if (endurecido && !permisos.includes(MICROFONO)) throw new Error('fi pide el micrófono y no lleva su permiso')
+  for (const entrada of await readdir(paths.contents, { recursive: true, withFileTypes: true })) {
+    const path = join(entrada.parentPath, entrada.name)
+    if (!entrada.isFile() || path === paths.executable || path === paths.dictado) continue
+    if (((await stat(path)).mode & 0o111) === 0) continue
+    // Un guion ejecutable no tiene firma.
+    const suya = await firmaDe(path).catch(() => null)
+    if (suya === null || !suya.permisos.includes(MICROFONO)) continue
+    // Claude lo trae de fábrica para su /voice; el release lo vuelve a firmar sin él.
+    const deFabrica =
+      !endurecido && path === claude && suya.firma.includes('Authority=Developer ID Application: Anthropic')
+    if (!deFabrica) throw new Error(`lleva el permiso de micrófono y no debe: ${path}`)
+  }
+  return endurecido
+    ? 'permiso de micrófono: solo fi y fi-dictado'
+    : 'permiso de micrófono: solo fi-dictado (fi, ad hoc)'
+}
+
+/** El auxiliar es opcional al compilar, pero si se compiló tiene que ir, y si no, no puede haber uno viejo. */
+async function inspeccionarDictado() {
+  const existe = (path) =>
+    access(path).then(
+      () => true,
+      () => false,
+    )
+  if (!mainSource.includes('"dictado", "fi-dictado"')) throw new Error('el main empaquetado no apunta a fi-dictado')
+  // El modo de medir calidad lee cualquier archivo: fi no debe saber que existe.
+  if (mainSource.includes('--archivo')) throw new Error('el main empaquetado conoce el modo de pruebas de fi-dictado')
+  if (!(await existe(dictadoCompilado))) {
+    if (await existe(paths.dictado)) throw new Error('el bundle lleva un fi-dictado que no es de esta compilación')
+    return 'sin dictado (se compiló sin el SDK de macOS 26)'
+  }
+  await requireExecutable(paths.dictado, 'fi-dictado')
+  await requireArm64(paths.dictado, 'fi-dictado')
+  await execFileAsync('/usr/bin/codesign', ['--verify', '--strict', paths.dictado])
+  const { permisos, firma } = await firmaDe(paths.dictado)
+  if (permisos.join() !== MICROFONO || !/flags=.*runtime/.test(firma)) {
+    throw new Error(`fi-dictado debe llevar solo ${MICROFONO}, con hardened runtime (lleva: ${permisos.join(', ')})`)
+  }
+  const { stdout: carga } = await execFileAsync('/usr/bin/xcrun', ['vtool', '-show-build', paths.dictado])
+  if (!/\bminos 14\.0\b/.test(carga)) throw new Error('fi-dictado no declara macOS 14 como mínimo')
+  // Sin petición sale antes de tocar nada: prueba que enlaza y arranca, sin abrir el micrófono.
+  const arranque = execFileAsync(paths.dictado, [], { env: { HOME: '/var/empty' }, timeout: 20_000 })
+  arranque.child.stdin.end()
+  const { code, stdout } = await arranque.catch((error) => error)
+  // Darwin 25 es macOS 26.
+  const [esperado, salida] = Number.parseInt(release(), 10) >= 25 ? [2, ''] : [1, '"sin-soporte"']
+  if (code !== esperado || !String(stdout).includes(salida)) throw new Error('fi-dictado empaquetado no arranca')
+  return 'dictado incluido'
+}
+const dictado = await inspeccionarDictado()
+const microfono = await inspeccionarMicrofono()
+
 console.log(`bundle válido: ${paths.appPath}`)
-console.log(`app.asar: ${entries.length} entradas; daemon, helper aislado, Claude y Codex: arm64`)
+console.log(
+  `app.asar: ${entries.length} entradas; daemon, helper aislado, Claude y Codex: arm64; ${dictado}; ${microfono}`,
+)
