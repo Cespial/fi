@@ -169,6 +169,8 @@ está «Solo Claude» o «Solo Codex».
 }
 ```
 
+Pide Git 2.43 o posterior: el de macOS 15 es más viejo, y `brew install git` lo resuelve; fi usa el primero que sirva.
+
 Las dos son opcionales. `preparar` corre una vez en cada copia, que no trae `node_modules` ni nada que Git ignore (tampoco
 `.env`). Sin `verificar` vale la del primer bucle; si tampoco hay, una vuelta y sin veredicto.
 

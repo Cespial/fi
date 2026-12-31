@@ -18,7 +18,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { Copias } from '../src/intentos/copias.js'
-import { correr } from '../src/intentos/git.js'
+import { correr, elegirGit } from '../src/intentos/git.js'
 import { Medidor, type Medida } from '../src/intentos/medidor.js'
 
 const ID = 'abcdefabcdefabcd'
@@ -449,5 +449,21 @@ describe('correr: entrada, salida, errores y tiempo acotados', () => {
     ['/no/existe', [], {}, 'no se pudo ejecutar'],
   ])('%s %j %j', async (programa, args, opciones, dice) => {
     await expect(correr(programa, 'x', args, opciones)).rejects.toThrow(dice)
+  })
+})
+
+describe('elegirGit: el primero que sirva', () => {
+  const uno = (nombre: string, dice: string) => {
+    const ruta = join(raiz, nombre)
+    writeFileSync(ruta, `#!/bin/sh\necho '${dice}'\n`, { mode: 0o755 })
+    return ruta
+  }
+  it('salta el viejo y el que no está; si ninguno sirve, dice qué hacer', async () => {
+    const viejo = uno('viejo', 'git version 2.39.5 (Apple Git-154)')
+    const nuevo = uno('nuevo', 'git version 2.43.0')
+    expect(await elegirGit([join(raiz, 'no-existe'), viejo, nuevo])).toBe(nuevo)
+    expect(await elegirGit([uno('otro', 'git version 3.0.1')])).toMatch(/otro$/)
+    await expect(elegirGit([viejo])).rejects.toThrow(/Git 2\.43 y este Mac trae 2\.39\.5/)
+    await expect(elegirGit([])).rejects.toThrow('xcode-select')
   })
 })

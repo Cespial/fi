@@ -55,8 +55,35 @@ export interface OpcionesDeGit {
   env?: NodeJS.ProcessEnv
 }
 
-export const git = (args: string[], opciones?: OpcionesDeGit): Promise<string> =>
-  correr('/usr/bin/git', 'git', [...CONFIG, ...args], opciones)
+/** El de Apple y los de Homebrew. Medir sin fiarse de los atributos del repositorio pide 2.43; macOS 15 trae 2.39. */
+const LUGARES = ['/usr/bin/git', '/opt/homebrew/bin/git', '/usr/local/bin/git']
+const MINIMA = 43
+let elegido: Promise<string> | null = null
+
+export async function elegirGit(lugares: readonly string[] = LUGARES): Promise<string> {
+  const vistas: string[] = []
+  for (const lugar of lugares) {
+    const version = /(\d+)\.(\d+)[\d.]*/.exec(await correr(lugar, 'git', ['--version']).catch(() => ''))
+    if (version === null) continue
+    if (Number(version[1]) > 2 || (Number(version[1]) === 2 && Number(version[2]) >= MINIMA)) return lugar
+    vistas.push(version[0])
+  }
+  throw new ErrorDeGit(
+    vistas.length === 0
+      ? 'falta Git: instálalo con «xcode-select --install»'
+      : `los intentos piden Git 2.${MINIMA} y este Mac trae ${vistas[0]}: «brew install git» lo pone al día`,
+    'UNSUPPORTED',
+  )
+}
+
+export async function git(args: string[], opciones?: OpcionesDeGit): Promise<string> {
+  // Sin recordar un «no»: puede instalarse con fi abierta.
+  elegido ??= elegirGit().catch((error: unknown) => {
+    elegido = null
+    throw error
+  })
+  return correr(await elegido, 'git', [...CONFIG, ...args], opciones)
+}
 
 /** Un dato de la configuración del usuario, que aquí no se aplica: leerla no ejecuta nada. */
 export async function ajusteDelUsuario(repo: string, ...args: string[]): Promise<string> {

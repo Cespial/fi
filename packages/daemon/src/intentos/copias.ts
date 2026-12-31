@@ -41,6 +41,7 @@ export class Copias {
 
   /** Todo lo que impediría crear una copia de esa carpeta se dice aquí, antes de crear nada. */
   async mirar(cwd: string): Promise<Origen> {
+    await git(['--version'])
     const raiz = await git(['-C', cwd, 'rev-parse', '--show-toplevel']).then(
       (ruta) => realpath(ruta.replace(/\n$/, '')),
       (error: unknown) => {

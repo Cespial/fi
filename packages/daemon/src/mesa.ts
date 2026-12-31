@@ -57,7 +57,7 @@ function contenidoDelCampo({ lineas, cursor, muestra }: Pantalla, inicio: number
 }
 
 /** Lo que enseñan en lugar de un pegado largo. */
-const PEGADO_PLEGADO = /^(?:\[Pasted(?:text|Content)#?\d+[^\]]*\])+$/iu
+const PEGADO_PLEGADO = /^(?:\[Pasted(?:text|Content)#?\d[^\]]*\])+$/iu
 const MIN_COLA = 40
 
 /** Si ese texto, y nada más, es lo que hay en el campo. De uno que no cabe se reconoce el final, donde está el cursor. */
