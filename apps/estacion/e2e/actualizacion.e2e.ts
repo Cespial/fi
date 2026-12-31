@@ -52,6 +52,13 @@ async function enPaleta(estacion: EstacionE2E) {
   return paleta(page).getByRole('option', { name: 'Terminar la actualización…' })
 }
 
+/** En un prompt vacío no pregunta; con algo que perder, sí. */
+const terminar = async (estacion: EstacionE2E) => {
+  await estacion.page.keyboard.type('algo')
+  await menu(estacion, 'matar')
+  await estacion.page.getByRole('dialog').getByRole('button', { name: 'Terminar proceso' }).click()
+}
+
 test('un daemon del mismo build se conserva entre arranques', async () => {
   let estacion = await launchEstacion()
   try {
@@ -70,8 +77,7 @@ test('un daemon anterior y libre se releva solo al abrir fi', async () => {
   try {
     await listo(estacion)
     const anterior = await pidDelDaemon(estacion)
-    await menu(estacion, 'matar')
-    await estacion.page.getByRole('dialog').getByRole('button', { name: 'Terminar proceso' }).click()
+    await terminar(estacion)
     await expect(filas(estacion.page)).toHaveCount(0)
 
     estacion = await actualizar(estacion)
@@ -205,8 +211,7 @@ test('el daemon de la versión anterior: se usa hasta el relevo, y no se pierde 
     await escribir('echo despues-$((40 + 3))')
     await expect(pantalla(estacion.page)).toContainText('despues-43')
     // Terminar una también es cosa suya.
-    await menu(estacion, 'matar')
-    await estacion.page.getByRole('dialog').getByRole('button', { name: 'Terminar proceso' }).click()
+    await terminar(estacion)
     await expect(filas(estacion.page)).toHaveCount(1)
 
     await enPaleta(estacion)
@@ -234,8 +239,7 @@ test('el daemon de la versión anterior, libre, se releva solo', async () => {
   try {
     await listo(estacion)
     const anterior = await pidDelDaemon(estacion)
-    await menu(estacion, 'matar')
-    await estacion.page.getByRole('dialog').getByRole('button', { name: 'Terminar proceso' }).click()
+    await terminar(estacion)
     await expect(filas(estacion.page)).toHaveCount(0)
     estacion = await actualizar(estacion)
     expect(await pidDelDaemon(estacion)).not.toBe(anterior)

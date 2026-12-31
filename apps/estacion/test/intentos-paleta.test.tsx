@@ -246,6 +246,17 @@ describe('la comparación', () => {
     )
   })
 
+  it('«midiendo la copia…» se va en cuanto acaba', async () => {
+    let acabar = (_intento: ReturnType<typeof intentoVista>) => {}
+    station.api.revisarIntento.mockReturnValueOnce(new Promise((resolve) => (acabar = resolve)))
+    llegan([encargoVista()])
+    comparar()
+    tecla('Enter')
+    await waitFor(() => expect(barra()).toHaveTextContent('midiendo la copia…'))
+    await act(async () => acabar(intentoVista()))
+    await waitFor(() => expect(barra()).not.toHaveTextContent('midiendo'))
+  })
+
   it('⌘↵ deja la orden de unir escrita, sin enviar', async () => {
     llegan([encargoVista()])
     comparar()

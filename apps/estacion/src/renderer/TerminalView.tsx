@@ -14,6 +14,7 @@ import { anotarLineaEnviada, esIntacta, leerBloques, publicarBloques } from './b
 import { empezoAqui, trasDialogoNativo } from './guardia-teclas.js'
 import { crearInsercion, recibirDictado, trasElDictado } from './insertar-dictado.js'
 import { instalarBloques, type PintorBloques } from './pintor-bloques.js'
+import { anotarTecleado, vigilarPrompt } from './prompt-vacio.js'
 import { leerFilas, type SalidaPedida } from './salida-terminal.js'
 import { crearFiltroSoloLectura } from './solo-lectura.js'
 import { leerDecoracionesBusqueda, leerTemaXterm, observarTema } from './tema-xterm.js'
@@ -87,6 +88,7 @@ function pegarEnTerminal(term: Terminal, texto: string): void {
       trasDialogoNativo()
       return aceptado
     },
+    term.modes.bracketedPasteMode,
   )
 }
 
@@ -94,6 +96,8 @@ function pegarEnTerminal(term: Terminal, texto: string): void {
 const estaOculta = (wrap: HTMLElement | null) => wrap === null || wrap.closest('[hidden]') !== null
 
 const SOLTAR_LIENZO_MS = 30_000
+
+Terminal.strings.promptLabel = 'Entrada de la terminal'
 
 /** El fallback de xterm es su renderizador DOM: funciona, pero conviene saber que estamos en él. */
 function ponerLienzo(term: Terminal, alPerderlo: () => void): WebglAddon | null {
@@ -309,6 +313,8 @@ export function TerminalView({
 
     const bloques = instalarBloques(term, host, (estado) => publicarBloques(sessionId, estado), leerBloques(sessionId))
     bloquesRef.current = bloques
+    // Después de los bloques: xterm pregunta primero al último, y ellos se quedan con la marca.
+    const dejarDeVigilar = vigilarPrompt(term, sessionId)
     const offFotogramas = pintarEntreFotogramas(term)
     const offPantalla = term.buffer.onBufferChange((activa) => {
       wrapRef.current?.classList.toggle('en-alterna', activa.type === 'alternate')
@@ -398,13 +404,19 @@ export function TerminalView({
       }
       window.estacion.input(sessionId, data)
     }
+    /** Lo que sale del usuario, y no de la propia terminal. */
+    const enviarSuyo = (data: string) => {
+      anotarTecleado(sessionId, data)
+      enviar(data)
+    }
     term.onData((data) => {
       const automatica = puedeSalir(data)
       if (cerradaRef.current() && !automatica) return
-      if (dictando || automatica) return enviar(data)
+      if (automatica) return enviar(data)
+      if (dictando) return enviarSuyo(data)
       trasElDictado(sessionId, () => {
         insercion.vaciar()
-        enviar(data)
+        enviarSuyo(data)
       })
     })
     // xterm emite la codificación legacy del ratón por onBinary, no por
@@ -487,6 +499,7 @@ export function TerminalView({
 
     return () => {
       disposed = true
+      dejarDeVigilar()
       enlaceRef.current?.(null)
       insercion.vaciar()
       offDictado()

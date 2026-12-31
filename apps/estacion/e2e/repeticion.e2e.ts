@@ -115,6 +115,9 @@ test('⌘W con doble Enter o con el Enter mantenido no envía el borrador de la 
       await menu(estacion, 'dividir-derecha')
       await expect(paneles(page)).toHaveCount(2)
       await expect(pantalla(page)).not.toContainText('touch')
+      // En un prompt vacío no preguntaría.
+      await expect(teclado(page)).toBeFocused()
+      await page.keyboard.type('algo')
       await menu(estacion, 'matar')
       await expect(page.getByRole('dialog', { name: 'Terminar proceso' })).toBeFocused()
       await page.waitForTimeout(350)
@@ -221,6 +224,7 @@ test('Esc repetido no cierra una confirmación en curso, y su error se ve', asyn
         () => new Promise((_resolver, rechazar) => ((globalThis as ConCierre).rechazarE2E = rechazar)),
       )
     })
+    await page.keyboard.type('algo')
     await menu(estacion, 'matar')
     const dialogo = page.getByRole('dialog', { name: 'Terminar proceso' })
     await expect(dialogo).toBeFocused()

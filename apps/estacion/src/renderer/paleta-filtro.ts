@@ -27,16 +27,19 @@ function rango(consulta: string, texto: string): number {
   return 1
 }
 
-/** Filtra y ordena por cercanía; en empate manda el orden de entrada (`sort` es estable). */
+/** Filtra y ordena por cercanía; en empate, primero lo que lo dice en su título, y luego manda el orden de entrada (`sort` es estable). */
 export function filtrarComandos<T extends Filtrable>(comandos: readonly T[], consulta: string): T[] {
   const buscado = normalizar(consulta.trim())
   if (buscado === '') return [...comandos]
   return comandos
-    .map((comando) => ({
-      comando,
-      rango: Math.min(...[comando.titulo, ...(comando.palabras ?? [])].map((t) => rango(buscado, normalizar(t)))),
-    }))
+    .map((comando) => {
+      const [enTitulo, ...enPalabras] = [comando.titulo, ...(comando.palabras ?? [])].map((t) =>
+        rango(buscado, normalizar(t)),
+      )
+      const mejor = Math.min(enTitulo!, ...enPalabras)
+      return { comando, rango: mejor, porPalabra: enTitulo === mejor ? 0 : 1 }
+    })
     .filter((entrada) => entrada.rango < 3)
-    .sort((a, b) => a.rango - b.rango)
+    .sort((a, b) => a.rango - b.rango || a.porPalabra - b.porPalabra)
     .map(({ comando }) => comando)
 }

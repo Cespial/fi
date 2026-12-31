@@ -58,7 +58,7 @@ export function textoDeEstado({ state, reason, exitCode, seen, source }: Session
     if (reason === 'error' || reason === 'loop-failed') return 'falló'
     return exitCode ? `terminó · código ${exitCode}` : 'terminó'
   }
-  if (state === 'busy') return esBucle ? 'corriendo' : source === 'mark' ? 'en curso' : 'trabajando'
+  if (state === 'busy') return esBucle ? 'corriendo' : source === 'mark' ? 'en curso' : 'trabaja'
   return 'en reposo'
 }
 

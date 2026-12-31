@@ -93,6 +93,24 @@ test('conserva $? para el prompt y no protesta con opciones estrictas', async ()
   }
 })
 
+test.each([
+  ['', '\u001b[7m', false],
+  ['zle_highlight=(region:bold)\n', '\u001b[7m', false],
+  ['zle_highlight=(paste:underline)\n', '\u001b[4m', true],
+])('lo pegado no sale resaltado, salvo que el usuario lo pida: %j', async (suyo, resalte, sale) => {
+  const { session, marcas, salida, cerrar } = await sesionConZshrc(`setopt nounset\nPS1="listo> "\n${suyo}`)
+  try {
+    await esperar(() => expect(marcas()).toEqual(['A']))
+    const antes = salida().length
+    session.write('\u001b[200~hola\u001b[201~')
+    await esperar(() => expect(salida().slice(antes)).toContain('hola'))
+    expect(salida().slice(antes).includes(resalte)).toBe(sale)
+    expect(salida()).not.toContain('parameter not set')
+  } finally {
+    cerrar()
+  }
+})
+
 test('convive con un shell que ya emite sus propias marcas', async () => {
   const { session, marcas, cerrar } = await sesionConZshrc(
     [

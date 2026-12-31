@@ -385,6 +385,8 @@ export class Session {
   }
 
   async #mirarMenu(intentos: number): Promise<void> {
+    // Lo recién llegado puede no estar dibujado, y nadie volvería a mirar.
+    await this.#dibujar()
     const { menu, conHooks, programa, state } = this.#atencion
     // Quien dice su estado no necesita que se le adivine; en su prompt, el shell tampoco.
     if (!this.#alive || conHooks || programa !== null || !(menu || state === 'busy' || state === 'unknown')) return

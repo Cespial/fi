@@ -1,5 +1,6 @@
 import { expect, test } from 'vitest'
 import type { SessionInfo } from '@estacion/protocol'
+import { nombreDeCarpeta } from '../src/renderer/proyectos.js'
 import { displayName, nombreVisible, shortenPath } from '../src/renderer/display-name.js'
 
 function sesion(over: Partial<SessionInfo>): SessionInfo {
@@ -42,4 +43,24 @@ test('shortenPath sustituye el home por ~', () => {
   expect(shortenPath('/Users/x/kelsen', '/Users/x')).toBe('~/kelsen')
   expect(shortenPath('/usr/local', '/Users/x')).toBe('/usr/local')
   expect(shortenPath('/Users/xy', '/Users/x')).toBe('/Users/xy')
+})
+
+test('en la carpeta de un proyecto, su nombre en lugar del de la carpeta; lo que diga el usuario o un agente, antes', () => {
+  const enWeb = { liveCwd: '/Users/x/web' }
+  expect(nombreVisible(sesion({ ...enWeb, title: 'web' }), null, 'Sitio web')).toBe('Sitio web')
+  expect(nombreVisible(sesion(enWeb), null, 'Sitio web')).toBe('Sitio web')
+  expect(nombreVisible(sesion({ ...enWeb, title: '✳ Migrar' }), null, 'Sitio web')).toBe('✳ Migrar')
+  expect(nombreVisible(sesion({ ...enWeb, name: 'mía' }), null, 'Sitio web')).toBe('mía')
+  expect(nombreVisible(sesion(enWeb), 'Sitio web · Claude', 'Sitio web')).toBe('Sitio web · Claude')
+  const proyecto = (nombre: string, carpeta: string) => ({ id: nombre, nombre, carpeta, procesos: [], bucles: [] })
+  const proyectos = [proyecto('Sitio web', '~/web/'), proyecto('Api', '~/web/api')]
+  const en = (liveCwd: string) => nombreDeCarpeta(sesion({ liveCwd }), proyectos, '/Users/x')
+  expect(['web', 'web/src', 'web/src/ui', 'web/api', 'website', ''].map((una) => en(`/Users/x/${una}`))).toEqual([
+    'Sitio web',
+    'Sitio web · src',
+    'Sitio web · ui',
+    'Api',
+    null,
+    null,
+  ])
 })

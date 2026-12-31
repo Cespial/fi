@@ -236,13 +236,14 @@
 }
 .paleta-item-titulo {
   flex: none;
-  min-width: 30ch;
+  width: var(--ancho-titulo);
   max-width: 60%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .paleta-item-detalle {
+  flex: 0 1 var(--ancho-detalle);
   min-width: 0;
   overflow: hidden;
   color: var(--tenue);
@@ -250,6 +251,10 @@
   text-overflow: ellipsis;
   /* La comparación de intentos alinea sus columnas con espacios. */
   white-space: pre;
+}
+/* Tras un detalle que cede sitio, todas miden lo mismo: si no, cada fila cedería distinto. */
+.paleta-item-detalle + .paleta-item-estado {
+  min-width: var(--ancho-estado);
 }
 .paleta-item-estado {
   flex: none;

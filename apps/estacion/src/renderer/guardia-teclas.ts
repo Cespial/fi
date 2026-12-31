@@ -24,7 +24,11 @@ const vieneDeFuera = (tecla: string) =>
   (ultima?.fuera === true && ultima.tecla === tecla && reciente()) ||
   (espera !== null && espera.tecla === tecla && performance.now() < espera.hasta)
 
+/** Cuándo se repitió por última vez una tecla mantenida. */
+let repetida = -Infinity
+
 function alPulsar(evento: KeyboardEvent): void {
+  repetida = evento.repeat ? performance.now() : -Infinity
   if (MODIFICADORES.has(evento.key)) return
   const tecla = codigo(evento)
   if (evento.repeat) {
@@ -95,6 +99,9 @@ export function vigilarTeclas(): () => void {
     ultima = espera = primerClic = null
   }
 }
+
+/** Lo que se pide ahora lo repite una tecla que sigue abajo; nadie lo está pidiendo otra vez. */
+export const teclaMantenida = (): boolean => performance.now() - repetida < MARGEN_MS
 
 /** Si esa pulsación empezó en la terminal que la recibe. */
 export function empezoAqui(evento: KeyboardEvent): boolean {

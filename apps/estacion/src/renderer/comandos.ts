@@ -53,14 +53,14 @@ export function construirComandos(ctx: ContextoComandos): ComandoPaleta[] {
     palabras: ['modelo'],
     ejecutar: ctx.abrirSelectorAgentes,
   })
-  ofrecer(conectado, 'proyectos', 'Proyectos…', {
+  ofrecer(conectado, 'proyectos', 'Proyectos y conversaciones…', {
     atajo: '⌘P',
-    palabras: ['procesos', 'bucles'],
+    palabras: ['procesos', 'bucles', 'encargar', 'intentos', 'retomar', 'conversaciones', 'añadir proyecto'],
     ejecutar: ctx.abrirSelectorProyectos,
   })
-  ofrecer(conectado && ctx.mesa, 'abrir-mesa', 'Mesa', {
+  ofrecer(conectado && ctx.mesa, 'abrir-mesa', 'Mesa: responder a agentes', {
     atajo: '⌘U',
-    palabras: ['agentes', 'responder', 'atención', 'pendientes', 'bandeja'],
+    palabras: ['atención', 'pendientes', 'bandeja', 'encargos de Duet', 'encargos de Grok'],
   })
   ofrecer(conectado && ctx.rutinas > 0, 'rutinas', 'Rutinas…', { ejecutar: ctx.abrirRutinas })
   ofrecer(conectado, 'nueva-terminal', 'Nueva terminal', { atajo: '⌘T' })
@@ -76,7 +76,7 @@ export function construirComandos(ctx: ContextoComandos): ComandoPaleta[] {
   if (ctx.dictar !== null) {
     ofrecer(enTerminal && conectado, 'dictar', 'Dictar', {
       atajo: '⌘ derecha',
-      palabras: ['voz', 'micrófono'],
+      palabras: ['voz', 'micrófono', 'dile a'],
       ejecutar: ctx.dictar,
     })
   }

@@ -693,7 +693,7 @@ function instalarMenu(): void {
           },
           { type: 'separator' },
           ...Array.from({ length: 9 }, (_, i) => ({
-            label: `Sesión ${i + 1}`,
+            label: `Terminal ${i + 1}`,
             accelerator: `CmdOrCtrl+${i + 1}`,
             click: () => menuAccion(`sesion-${i + 1}`),
           })),

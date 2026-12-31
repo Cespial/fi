@@ -356,6 +356,21 @@ describe('nada se pierde ni va a quien no es', () => {
     expect(station.api.responder).toHaveBeenCalledTimes(2)
   })
 
+  it('al llegar lo dice el pie, aunque la mesa se cierre; si no llegó, no', async () => {
+    await abrir(atencion({ id: SESSION_B, state: 'done' }))
+    const barra = screen.getByRole('status', { name: 'Barra de estado' })
+    await escribir('sigue')
+    station.api.responder.mockResolvedValueOnce('cambio')
+    await tecla('Enter')
+    expect(barra).not.toHaveTextContent('enviado')
+    await pasan(700)
+    await tecla('Enter')
+    expect(mesa()).toBeNull()
+    expect(barra).toHaveTextContent('enviado a zsh-2')
+    await pasan(9_000)
+    expect(barra).not.toHaveTextContent('enviado')
+  })
+
   it('lo invisible no se manda, y un emoji entero sí', async () => {
     await abrir(atencion({ id: SESSION_B, state: 'done' }))
     await escribir('sube\u{e0062}\u{e0063} la rama\u202e 👩‍💻')

@@ -24,13 +24,20 @@ import { segmentosDeEstado } from './estado-segmentos.js'
 import { EstadoVacio } from './EstadoVacio.js'
 import { DictadoConservadoDialog, FranjaDictado } from './FranjaDictado.js'
 import { PaletaComandos, type Destino, type ModoPaleta } from './PaletaComandos.js'
-import { bucleTerminado, comandoTerminado, nombreDeProceso, procesoDeSesion, refDeBucle } from './proyectos.js'
+import {
+  bucleTerminado,
+  comandoTerminado,
+  nombreDeCarpeta,
+  nombreDeProceso,
+  procesoDeSesion,
+  refDeBucle,
+} from './proyectos.js'
 import { PanelesView } from './PanelesView.js'
 import { useLanzamientos } from './lanzamientos.js'
 import { esAccionDeFuente, tamanoTrasAccion } from './fuente.js'
 import { esDeIntento } from './filas-intentos.js'
 import { groupSessions } from './group-sessions.js'
-import { esperarTerminal, noHabraTerminal, vigilarTeclas } from './guardia-teclas.js'
+import { esperarTerminal, noHabraTerminal, teclaMantenida, vigilarTeclas } from './guardia-teclas.js'
 import { ANCHO_POR_DEFECTO, anchoTrasArrastre } from './sidebar-ancho.js'
 import type { CSSProperties, MouseEvent as EventoDeRaton } from 'react'
 import { cerrarFranja } from './cerrar-franja.js'
@@ -44,6 +51,7 @@ import { enfocarTerminal, tecladoEnTerminal, useConservarTeclado } from './tecla
 import { TerminarActualizacionDialog } from './TerminarActualizacionDialog.js'
 import { TerminarTerminalDialog, type TerminalObjetivo } from './TerminarTerminalDialog.js'
 import { MAX_HOJAS, type EjePanel } from './paneles.js'
+import { alLlegarConLinea, esperarConLinea, olvidarPrompts, promptVacio } from './prompt-vacio.js'
 import { conOrigen } from './reabiertas.js'
 import { copiarSalida, type SalidaPedida } from './salida-terminal.js'
 import { hayAlgoCorriendo, useActualizacion } from './useActualizacion.js'
@@ -253,7 +261,11 @@ export function App() {
     (sesion: SessionInfo) => nombreDeProceso(conOrigen(sesion, reabiertas), proyectos, home, agentes),
     [agentes, home, proyectos, reabiertas],
   )
-  const nombreDe = useCallback((sesion: SessionInfo) => nombreVisible(sesion, procesoDe(sesion)), [procesoDe])
+  const carpetaDe = useCallback((sesion: SessionInfo) => nombreDeCarpeta(sesion, proyectos, home), [home, proyectos])
+  const nombreDe = useCallback(
+    (sesion: SessionInfo) => nombreVisible(sesion, procesoDe(sesion), carpetaDe(sesion)),
+    [carpetaDe, procesoDe],
+  )
 
   useEffect(() => {
     const actualizar = () => setAhora(Date.now())
@@ -272,6 +284,7 @@ export function App() {
       if (!dePaneles.esperar(terminal, eje)) return false
       esperarTerminal()
       espacio.alCrear(terminal.cwd)
+      if (terminal.prefill !== undefined) esperarConLinea(terminal.cwd)
       window.estacion.create({ ...terminal, cols: 80, rows: 24 })
       return true
     },
@@ -341,18 +354,20 @@ export function App() {
         fallar('Terminal', 'ya no existe')
         return
       }
-      if (!terminal.alive) {
+      // Mantener ⌘W no va cerrando una tras otra.
+      const sinNada = promptVacio(id) && !reabiertas.has(id) && !teclaMantenida()
+      if (!terminal.alive || sinNada) {
         void Promise.resolve(window.estacion.kill(id))
           .then(() => espacio.alCerrar(id))
           .catch((error: unknown) => {
-            fallar('Cerrar terminal finalizada', error)
+            fallar('Cerrar terminal', error)
           })
         return
       }
       setErrorTerminarTerminal(null)
       setTerminalObjetivo({ id, name: nombreDe(terminal) })
     },
-    [espacio, fallar, nombreDe, sessions],
+    [espacio, fallar, nombreDe, reabiertas, sessions],
   )
 
   const confirmarTerminarTerminal = useCallback(async () => {
@@ -414,6 +429,7 @@ export function App() {
       setSessions(next)
       sesionesRef.current = next
       conservarBloques(new Set(next.map((s) => s.id)))
+      olvidarPrompts(new Set(next.map((s) => s.id)))
       // La primera lista es línea base; después, una sesión desconocida es una
       // recién creada (⌘T, ⌘J) y pasa al frente.
       const previas = conocidas.current
@@ -422,7 +438,11 @@ export function App() {
       const propias = next.filter((s) => !esDeIntento(s))
       const nuevas = previas === null ? [] : propias.filter((s) => !previas.has(s.id))
       // Sin comando propio y recién abierta: nadie le ha enviado nada todavía.
-      for (const s of nuevas) if (s.command === null) anotarIntacta(s.id)
+      for (const s of nuevas) {
+        if (s.command !== null) continue
+        anotarIntacta(s.id)
+        alLlegarConLinea(s.id, s.cwd)
+      }
       if (recienConectado.current) {
         void window.estacion
           .admiteMesa()
@@ -832,6 +852,7 @@ export function App() {
         activeId={activeId}
         visibles={new Set(visibles)}
         nombreDeProceso={procesoDe}
+        nombreDeCarpeta={carpetaDe}
         home={home}
         onSelect={seleccionarTerminal}
         onRequestKill={solicitarTerminarTerminal}
@@ -929,7 +950,11 @@ export function App() {
         borradores={borradores}
         onBorradores={setBorradores}
         preferida={ultimaUsada}
-        onEntrega={voz.alEntregar}
+        onEntrega={(fila, paso) => {
+          voz.alEntregar(fila, paso)
+          const suya = filasMesa.find(({ id }) => id === fila)
+          if (paso === 'hecho' && suya?.sesion) avisarEnBarra(`enviado a ${suya.titulo}`)
+        }}
         onCerrar={cerrarMesa}
       />
     </div>

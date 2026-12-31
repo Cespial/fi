@@ -16,10 +16,12 @@ const terminalMocks = vi.hoisted(() => {
     readonly writeCallbacks: Array<() => void> = []
     cols = 80
     rows = 24
+    modes = { bracketedPasteMode: false }
     selection = ''
     selectionListener: (() => void) | undefined
     dataListener: ((data: string) => void) | undefined
     binaryListener: ((data: string) => void) | undefined
+    static strings = { promptLabel: '' }
     loadAddon = vi.fn((addon: unknown) => this.addons.push(addon))
     open = vi.fn()
     reset = vi.fn()
@@ -66,7 +68,9 @@ const terminalMocks = vi.hoisted(() => {
     oscHandlers = new Map<number, (data: string) => boolean>()
     parser = {
       registerOscHandler: vi.fn((id: number, handler: (data: string) => boolean) => {
-        this.oscHandlers.set(id, handler)
+        // Como xterm: primero el último, y los demás solo si no se queda con la marca.
+        const anterior = this.oscHandlers.get(id)
+        this.oscHandlers.set(id, (data) => handler(data) || (anterior?.(data) ?? false))
         return { dispose: vi.fn() }
       }),
       registerCsiHandler: vi.fn(() => ({ dispose: vi.fn() })),

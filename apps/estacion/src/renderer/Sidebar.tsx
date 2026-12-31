@@ -26,6 +26,8 @@ interface Props {
   visibles?: ReadonlySet<string>
   /** Nombre del proceso de proyecto de una terminal, para `nombreVisible`. El estado se lee de `atencion-store`. */
   nombreDeProceso?: (session: SessionInfo) => string | null
+  /** Lo mismo con el del proyecto en cuya carpeta está. */
+  nombreDeCarpeta?: (session: SessionInfo) => string | null
 }
 
 // El espacio horizontal, no la altura, decide si la barra pasa a overlay.
@@ -55,6 +57,7 @@ export function Sidebar({
   onRestaurarAncho,
   visibles,
   nombreDeProceso,
+  nombreDeCarpeta,
 }: Props) {
   const estados = useEstadosAtencion()
   const [editandoId, setEditandoId] = useState<string | null>(null)
@@ -138,7 +141,7 @@ export function Sidebar({
           {terminales.length === 0 && <p className="sidebar-vacio">No hay terminales abiertas.</p>}
           {terminales.map((session, indice) => {
             const proceso = nombreDeProceso?.(session) ?? null
-            const nombre = nombreVisible(session, proceso)
+            const nombre = nombreVisible(session, proceso, nombreDeCarpeta?.(session) ?? null)
             const ruta = shortenPath(session.liveCwd, home)
             const carpeta = session.liveCwd.split('/').at(-1)
             const atencion = estados?.find(({ id }) => id === session.id) ?? null
@@ -194,7 +197,7 @@ export function Sidebar({
                     <span className="lineas" title={`${nombre}\n${ruta}`}>
                       <span className="nombre">{nombre}</span>
                       {/* La de un proceso la dice su proyecto; y no se repite el nombre. */}
-                      {proceso === null && carpeta !== nombre && (
+                      {proceso === null && carpeta !== nombre && !nombre.endsWith(` · ${carpeta}`) && (
                         <span className="ruta">{ruta === '~' ? ruta : carpeta}</span>
                       )}
                     </span>

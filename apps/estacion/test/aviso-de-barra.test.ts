@@ -19,7 +19,7 @@ describe('avisos en la barra', () => {
     const { result } = renderHook(() => useAvisoDeBarra())
     return {
       texto: () => result.current.aviso?.texto ?? null,
-      avisar: (texto: string) => act(() => result.current.avisarEnBarra(texto)),
+      avisar: (texto: string) => act(() => void result.current.avisarEnBarra(texto)),
       fallar: (contexto: string, error: unknown) => act(() => result.current.fallar(contexto, error)),
     }
   }
@@ -35,6 +35,24 @@ describe('avisos en la barra', () => {
     avisar('listo')
     act(() => void vi.advanceTimersByTime(10 * DURACION_AVISO_MS))
     expect(texto()).toBe('codex: no instalado')
+  })
+
+  it('quien avisó puede retirarlo antes, pero no el que llegó después', () => {
+    const { result } = renderHook(() => useAvisoDeBarra())
+    const avisar = (texto: string) => {
+      let quitar = () => {}
+      act(() => {
+        quitar = result.current.avisarEnBarra(texto)
+      })
+      return quitar
+    }
+    const quitar = avisar('midiendo…')
+    act(quitar)
+    expect(result.current.aviso).toBeNull()
+    const quitarViejo = avisar('midiendo…')
+    avisar('copiado')
+    act(quitarViejo)
+    expect(result.current.aviso?.texto).toBe('copiado')
   })
 
   it.each([

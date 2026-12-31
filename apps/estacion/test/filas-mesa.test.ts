@@ -119,7 +119,7 @@ describe('filasDeMesa', () => {
     [{ state: 'done', reason: 'error' }, false, 'falló'],
     [{ state: 'done', reason: 'loop-failed' }, true, 'falló'],
     [{ state: 'done', reason: 'command', exitCode: 2 }, false, 'terminó · código 2'],
-    [{ state: 'busy' }, false, 'trabajando'],
+    [{ state: 'busy' }, false, 'trabaja'],
     [{ state: 'busy', source: 'mark' }, false, 'en curso'],
     [{ state: 'busy' }, true, 'corriendo'],
     [{ state: 'done', seen: true }, false, 'en reposo'],

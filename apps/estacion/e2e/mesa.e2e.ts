@@ -115,7 +115,7 @@ test('sin agentes lo dice, y con uno se le responde sin moverse de la terminal',
   const { page } = estacion
   try {
     await abrirMesa(estacion, 0)
-    await expect(mesa(page)).toContainText('Ningún agente abierto')
+    await expect(mesa(page)).toContainText('Ningún agente abierto · ⌘J abre uno')
     await page.keyboard.press('Escape')
     await expect(mesa(page)).toHaveCount(0)
     await expect(teclado(page)).toBeFocused()
@@ -189,7 +189,7 @@ test('a quien pide permiso no se le responde: ↵ lleva a su terminal; y nunca s
     await expect(mesa(page)).toHaveCount(0)
     await abrirMesa(estacion, 2)
     await elegir(page, 'App · Dos')
-    await expect(elegida(page)).toContainText('trabajando')
+    await expect(elegida(page)).toContainText('trabaja')
     await expect(pie(page)).toContainText('↵ responder')
     await page.keyboard.type('y otra cosa')
     process.kill(await pid(estacion, 'dos'), 'SIGUSR2')

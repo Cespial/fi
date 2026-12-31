@@ -316,6 +316,48 @@ test('un archivo lleno de consultas a la terminal no corta la conexión con el d
   }
 })
 
+test('⌘W no pregunta en un prompt vacío; con algo escrito, corriendo o en segundo plano, sí', async () => {
+  const estacion = await abrir()
+  const { page } = estacion
+  const dialogo = page.getByRole('dialog', { name: 'Terminar proceso' })
+  try {
+    await ejecutar(page, 'echo queda-$((1+1))')
+    await expect(pantalla(page)).toContainText('queda-2')
+    await menu(estacion, 'nueva-terminal')
+    await expect(filas(page)).toHaveCount(2)
+    await expect(pantalla(page)).toContainText('%')
+    for (const [orden, visto] of [
+      ['sleep 30 &', /\[1\] \d+/],
+      ['kill %1; sleep 31', 'sleep 31'],
+    ] as const) {
+      await ejecutar(page, orden)
+      await expect(pantalla(page)).toContainText(visto)
+      await page.waitForTimeout(300)
+      await menu(estacion, 'matar')
+      await expect(dialogo).toBeVisible()
+      await dialogo.getByRole('button', { name: 'Cancelar' }).click()
+      await expect(teclado(page)).toBeFocused()
+    }
+    await menu(estacion, 'matar')
+    await dialogo.getByRole('button', { name: 'Terminar proceso' }).click()
+    await expect(filas(page)).toHaveCount(1)
+    // La que queda ya corrió algo; a medias pregunta y, tras ⌃C, está vacía.
+    await expect(teclado(page)).toBeFocused()
+    await page.keyboard.type('git push')
+    await menu(estacion, 'matar')
+    await expect(dialogo).toBeVisible()
+    await dialogo.getByRole('button', { name: 'Cancelar' }).click()
+    await expect(teclado(page)).toBeFocused()
+    await page.keyboard.press('Control+C')
+    await page.waitForTimeout(300)
+    await menu(estacion, 'matar')
+    await expect(filas(page)).toHaveCount(0)
+    await expect(dialogo).toHaveCount(0)
+  } finally {
+    await estacion.close()
+  }
+})
+
 test('un enlace que dice una dirección y lleva a otra enseña la de verdad en el pie', async () => {
   const estacion = await abrir()
   const { page } = estacion
@@ -352,9 +394,11 @@ test('teclado: un clic en la interfaz no se lo quita a la terminal', async () =>
     await page.locator('.sidebar').click({ position: { x: 100, y: 500 } })
     await expect(teclado(page)).toBeFocused()
     // Cancelar el diálogo también lo devuelve.
+    await page.keyboard.type('algo')
     await menu(estacion, 'matar')
     await page.getByRole('dialog').getByRole('button', { name: 'Cancelar' }).click()
     await expect(teclado(page)).toBeFocused()
+    await page.keyboard.press('Control+C')
     await page.getByRole('button', { name: 'Ocultar barra lateral' }).click()
     await ejecutar(page, 'echo aqui-$((1+1))')
     await expect(pantalla(page)).toContainText('aqui-2')

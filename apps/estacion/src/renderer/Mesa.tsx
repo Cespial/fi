@@ -401,7 +401,7 @@ function Contenido({
       </div>
       {visibles.length === 0 ? (
         <p className="paleta-vacia" role="status">
-          Ningún agente abierto
+          Ningún agente abierto · ⌘J abre uno
         </p>
       ) : (
         <div id={idLista} className="paleta-lista" role="listbox" aria-labelledby={idTitulo} style={columnas}>

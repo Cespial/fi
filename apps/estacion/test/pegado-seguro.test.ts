@@ -106,6 +106,17 @@ describe('texto invisible', () => {
     expect(mensaje).toContain('dos⟨U+200B⟩')
   })
 
+  it('entre corchetes varias líneas no preguntan; lo invisible, sí', () => {
+    const confirmar = vi.fn(() => false)
+    const pegar = vi.fn()
+    expect(pegarConConfirmacion('uno\ndos\n', pegar, confirmar, true)).toBe(true)
+    expect(pegar).toHaveBeenCalledExactlyOnceWith('uno\ndos\n')
+    expect(confirmar).not.toHaveBeenCalled()
+    expect(pegarConConfirmacion('uno\ndos\u200b', pegar, confirmar, true)).toBe(false)
+    expect(pegarConConfirmacion('uno\ndos', pegar, confirmar, false)).toBe(false)
+    expect(confirmar).toHaveBeenCalledTimes(2)
+  })
+
   it('un pegado enorme no tarda', () => {
     const texto = 'á👩‍💻 texto '.repeat(40_000) + '\u200b'
     const antes = performance.now()

@@ -125,6 +125,7 @@ test('terminal al arrancar → zsh real → navegación confinada → cierre lim
       await expect.poll(() => electronApp.windows().length).toBe(1)
       await expect(page.locator('.terminal-host')).toBeVisible()
 
+      await page.keyboard.type('algo')
       const pedirTerminar = () => menu(estacion, 'matar')
       await pedirTerminar()
       const killDialog = page.getByRole('dialog', { name: 'Terminar proceso' })

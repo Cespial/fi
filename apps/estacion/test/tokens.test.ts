@@ -21,8 +21,8 @@ const RETIRADAS = [
   '--radio-1',
   '--sombra-1',
 ] as const
-// Las ponen en línea App.tsx, sobre `.layout`, y Mesa.tsx, sobre su lista: no son tokens.
-const DE_TSX = ['--ancho-sidebar', '--ancho-titulo', '--ancho-detalle']
+// Las ponen en línea App.tsx, sobre `.layout`, y Mesa.tsx y PaletaComandos.tsx, sobre su lista: no son tokens.
+const DE_TSX = ['--ancho-sidebar', '--ancho-titulo', '--ancho-detalle', '--ancho-estado']
 
 const COLOR =
   /#[0-9a-f]{3,8}\b|\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\(|\b(?:white|black|red|green|blue|gr[ae]y|orange|yellow|purple)\b/i

@@ -14,7 +14,8 @@ interface Contexto {
   irATerminal: (id: string) => void
   /** Muestra la comparación en la franja. */
   abrirComparacion: () => void
-  avisarEnBarra: (texto: string) => void
+  /** Devuelve cómo retirarlo. */
+  avisarEnBarra: (texto: string) => () => void
   fallar: (contexto: string, error: unknown) => void
 }
 
@@ -54,10 +55,14 @@ export function useIntentos(ctx: Contexto): {
   /** Lo último de su copia, ya en su rama; después, `hacer`. */
   const conLoUltimo = (intento: IntentoVista, hacer: (ahora: IntentoVista) => void) => {
     // Casi siempre es un instante; en un repositorio grande, no.
-    const tarda = setTimeout(() => avisarEnBarra('midiendo la copia…'), 500)
+    let quitarAviso = () => {}
+    const tarda = setTimeout(() => (quitarAviso = avisarEnBarra('midiendo la copia…')), 500)
     window.estacion
       .revisarIntento(intento.id)
-      .finally(() => clearTimeout(tarda))
+      .finally(() => {
+        clearTimeout(tarda)
+        quitarAviso()
+      })
       .then(hacer, (error: unknown) => fallar('Intentos', error))
   }
 

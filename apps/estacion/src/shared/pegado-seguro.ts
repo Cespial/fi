@@ -48,13 +48,14 @@ function hacerVisiblesLosControles(texto: string): string {
 }
 
 /** Un salto de línea convierte un pegado en una posible ejecución de comandos; y lo que no se ve se pega sin saberlo. */
-export function avisoParaPegado(texto: string): AvisoPegado | null {
+export function avisoParaPegado(texto: string, entreCorchetes = false): AvisoPegado | null {
   const normalizado = hacerVisiblesLosControles(texto.replace(/\r\n?/g, '\n'))
   const marcado = conMarcas(normalizado)
   const hayInvisibles = marcado !== normalizado
   const lineas = marcado.split('\n')
   const varias = lineas.length > 1
-  if (!varias && !hayInvisibles) return null
+  // Entre corchetes el programa sabe que es un pegado: lo deja en su campo, no lo ejecuta línea a línea.
+  if (!hayInvisibles && (!varias || entreCorchetes)) return null
 
   const visibles = lineas.slice(0, MAX_LINEAS_VISTA).join('\n')
   const recortada = visibles.length > MAX_CARACTERES_VISTA ? `${visibles.slice(0, MAX_CARACTERES_VISTA)}…` : visibles
@@ -80,12 +81,13 @@ export function pegarConConfirmacion(
   original: string,
   pegar: (texto: string) => void,
   confirmar: (mensaje: string) => boolean,
+  entreCorchetes = false,
 ): boolean {
   // Se neutraliza antes de avisar: lo confirmado es lo mismo que se pega.
   const texto = neutralizarControles(original)
   if (texto === '') return false
   if (motivoPegadoRechazado(texto) !== null) return false
-  const aviso = avisoParaPegado(texto)
+  const aviso = avisoParaPegado(texto, entreCorchetes)
   if (aviso !== null && !confirmar(aviso.mensaje)) return false
   pegar(texto)
   return true

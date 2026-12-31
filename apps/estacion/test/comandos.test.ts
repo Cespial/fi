@@ -37,6 +37,7 @@ const por = (ctx: ContextoComandos, titulo: string) => {
   if (comando === undefined) throw new Error(`no existe «${titulo}»`)
   return comando
 }
+const MESA = 'Mesa: responder a agentes'
 const aLaVista = (ctx: ContextoComandos) =>
   construirComandos(ctx)
     .filter(({ soloAlBuscar }) => !soloAlBuscar)
@@ -45,19 +46,25 @@ const aLaVista = (ctx: ContextoComandos) =>
 describe('construirComandos', () => {
   it('la mesa, si el daemon la tiene; las rutinas, solo si hay', () => {
     const ctx = contexto({ mesa: true, hayAtencion: true, rutinas: 1 })
-    expect(aLaVista(ctx).slice(0, 5)).toEqual(['Abrir agente…', 'Proyectos…', 'Mesa', 'Rutinas…', 'Nueva terminal'])
+    expect(aLaVista(ctx).slice(0, 5)).toEqual([
+      'Abrir agente…',
+      'Proyectos y conversaciones…',
+      MESA,
+      'Rutinas…',
+      'Nueva terminal',
+    ])
     expect(aLaVista(ctx)).not.toContain('Siguiente que te necesita')
-    por(ctx, 'Mesa').ejecutar()
+    por(ctx, MESA).ejecutar()
     por(ctx, 'Rutinas…').ejecutar()
     expect(ctx.emitir).toHaveBeenCalledExactlyOnceWith('abrir-mesa')
     expect(ctx.abrirRutinas).toHaveBeenCalledOnce()
-    expect(aLaVista(contexto({ mesa: true, conectado: false }))).not.toContain('Mesa')
+    expect(aLaVista(contexto({ mesa: true, conectado: false }))).not.toContain(MESA)
   })
 
   it('en reposo, la lista corta y en su orden', () => {
     expect(aLaVista(contexto())).toEqual([
       'Abrir agente…',
-      'Proyectos…',
+      'Proyectos y conversaciones…',
       'Nueva terminal',
       'Dividir a la derecha',
       'Dividir abajo',
@@ -78,7 +85,7 @@ describe('construirComandos', () => {
     })
     expect(aLaVista(todo)).toEqual([
       'Abrir agente…',
-      'Proyectos…',
+      'Proyectos y conversaciones…',
       'Nueva terminal',
       'Dividir a la derecha',
       'Dividir abajo',
@@ -105,6 +112,22 @@ describe('construirComandos', () => {
     expect(aLaVista(contexto({ dictar, enTerminal: false }))).not.toContain('Dictar')
   })
 
+  it.each([
+    ['encargar', 'Proyectos y conversaciones…'],
+    ['intentos', 'Proyectos y conversaciones…'],
+    ['retomar', 'Proyectos y conversaciones…'],
+    ['conversaciones', 'Proyectos y conversaciones…'],
+    ['añadir proyecto', 'Proyectos y conversaciones…'],
+    ['encargos', MESA],
+    ['duet', MESA],
+    ['encargos de grok', MESA],
+    ['dile', 'Dictar'],
+    ['grok', 'Enviar a Grok'],
+  ])('«%s» lleva a donde se hace', (consulta, titulo) => {
+    const comandos = construirComandos(contexto({ mesa: true, dictar: vi.fn(), enviarAGrok: vi.fn() }))
+    expect(filtrarComandos(comandos, consulta)[0]?.titulo).toBe(titulo)
+  })
+
   it('no ofrece lo que no se puede: sin conexión o sin terminal', () => {
     const terminarActualizacion = vi.fn()
     expect(aLaVista(contexto({ conectado: false, reanudables: 1, terminarActualizacion }))).toEqual([
@@ -116,7 +139,7 @@ describe('construirComandos', () => {
     ])
     expect(aLaVista(contexto({ enTerminal: false, paneles: 2 }))).toEqual([
       'Abrir agente…',
-      'Proyectos…',
+      'Proyectos y conversaciones…',
       'Nueva terminal',
       'Barra lateral',
       'Abrir configuración',
@@ -153,7 +176,7 @@ describe('construirComandos', () => {
     const ctx = contexto({ reanudables: 3, terminarActualizacion, reanudarAgente })
     for (const [titulo, paso] of [
       ['Abrir agente…', ctx.abrirSelectorAgentes],
-      ['Proyectos…', ctx.abrirSelectorProyectos],
+      ['Proyectos y conversaciones…', ctx.abrirSelectorProyectos],
       ['Reanudar agentes (3)…', ctx.abrirReanudar],
       ['Terminar la actualización…', terminarActualizacion],
       ['Reanudar agente', reanudarAgente],

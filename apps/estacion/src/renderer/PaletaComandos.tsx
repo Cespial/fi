@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
 import { MAX_LARGO_ENCARGO } from '@estacion/protocol/intentos'
 import { textoParaAgente } from '../shared/pegado-seguro.js'
 import { modoBucle } from '@estacion/protocol/proyectos'
@@ -393,7 +393,12 @@ function Contenido({
   /** Dónde se está, en gris antes del cursor. */
   let prefijo: string | undefined
   if (modo === 'comandos') {
-    todas = consulta.trim() === '' ? comandos.filter(({ soloAlBuscar }) => !soloAlBuscar) : comandos
+    const primero = deProyectos?.proyectos[0]
+    todas = (consulta.trim() === '' ? comandos.filter(({ soloAlBuscar }) => !soloAlBuscar) : comandos).map((comando) =>
+      comando.id === 'dictar' && primero
+        ? { ...comando, titulo: `Dictar, o «dile a ${textoVisible(primero.nombre, 24)}…»` }
+        : comando,
+    )
     titulo = 'Paleta de comandos'
   } else if (modo === 'reanudar') {
     titulo = 'Reanudar agentes'
@@ -615,6 +620,14 @@ function Contenido({
   if ((rutina || encargo?.confirmando) && noCabe) pistas.push(['fn↓ leer más', () => leerMas(1)])
   if (volver !== undefined) pistas.push(['← volver', volver])
 
+  const ancho = (de: (fila: Fila) => string | undefined, minimo: number, maximo: number) =>
+    `${Math.min(maximo, Math.max(minimo, ...filas.map((fila) => Array.from(de(fila) ?? '').length)))}ch`
+  const columnas = {
+    '--ancho-titulo': ancho(({ titulo }) => titulo, 30, 60),
+    '--ancho-detalle': ancho(({ detalle }) => detalle, 0, 200),
+    '--ancho-estado': ancho(({ estado }) => estado, 0, 40),
+  } as CSSProperties
+
   const pintarFila = (fila: Fila) => {
     const esElegida = fila === elegida
     return (
@@ -727,6 +740,7 @@ function Contenido({
           role="listbox"
           aria-labelledby={idTitulo}
           data-sentido={sentido ?? undefined}
+          style={columnas}
         >
           {filas.map(pintarFila)}
         </div>

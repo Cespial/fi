@@ -20,6 +20,7 @@ vi.mock('../src/renderer/TerminalView.js', () => ({
 }))
 
 import { App } from '../src/renderer/App.js'
+import { anotarTecleado } from '../src/renderer/prompt-vacio.js'
 import { publicarAtencion } from '../src/renderer/atencion-store.js'
 import { publicarBloques } from '../src/renderer/bloques-store.js'
 import { CONFIG_POR_DEFECTO, type Config, type ProyectoConfig } from '../src/shared/config-tipos.js'
@@ -114,6 +115,21 @@ describe('el teclado vuelve a la terminal', () => {
     emitir('menu', 'matar')
     fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }))
     expect(teclado(SESSION_A)).toHaveFocus()
+  })
+
+  it('⌘W cierra sin preguntar solo la recién abierta en la que no hay nada', async () => {
+    abrir()
+    emitir('menu', 'nueva-terminal')
+    emitir('sessions', [session(SESSION_A), session(SESSION_B), session(SESSION_C)])
+    // Una tecla mantenida no va cerrando una tras otra.
+    fireEvent.keyDown(window, { key: 'w', code: 'KeyW', metaKey: true, repeat: true })
+    emitir('menu', 'matar')
+    expect(station.api.kill).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }))
+    fireEvent.keyDown(window, { key: 'w', code: 'KeyW', metaKey: true })
+    await act(async () => station.emit('menu', 'matar'))
+    expect(station.api.kill).toHaveBeenCalledExactlyOnceWith(SESSION_C)
+    expect(screen.queryByRole('dialog', { name: 'Terminar proceso' })).toBeNull()
   })
 
   it('ningún otro clic de la barra lateral ni de la cabecera se lo quita', () => {
@@ -425,6 +441,7 @@ describe('paneles', () => {
       abrir()
       emitir('sessions', [session(SESSION_A), nueva(SESSION_B)])
       expect(aLaVista()).toEqual([`${SESSION_B}*`])
+      anotarTecleado(SESSION_B, 'x')
       emitir('menu', 'matar')
       volver()
       expect(aLaVista()).toEqual([`${SESSION_B}*`])

@@ -9,7 +9,7 @@ abajo cuando lo pides.
 | ------ | ------------------------------------------------------------------------------- |
 | ⌘K     | Comandos                                                                        |
 | ⌘P     | Proyectos: sus agentes, procesos y bucles. Escribiendo, también conversaciones  |
-| ⌘J     | Abrir un agente (Claude, Codex, Grok, Gemini) en una terminal nueva             |
+| ⌘J     | Abrir un agente (Claude, Codex, Gemini…) en una terminal nueva                  |
 | ⌘T     | Terminal nueva                                                                  |
 | ⌘D     | Dividir a la derecha · ⇧⌘D abajo · ⌥⌘W cierra el panel (la terminal sigue viva) |
 | ⌥⌘←→↑↓ | Mover el foco entre paneles · ⇧⌘↵ amplía el panel y lo devuelve                 |
@@ -22,7 +22,7 @@ abajo cuando lo pides.
 | ⌘ dcha | Mantenerla para dictar; dos toques, manos libres (ver «Dictar»)                 |
 | ⌘F     | Buscar · ⌘L limpiar · ⌘W terminar el proceso                                    |
 
-En los menús de la franja: `↵` abre, `⌘↵` abre al lado, `←` vuelve, `esc` cierra.
+En los menús de la franja: `↵` abre, `⌘↵` abre al lado, `←` y `esc` vuelven al paso anterior; en el primero, `esc` cierra.
 
 ## Agentes
 
@@ -32,8 +32,12 @@ En los menús de la franja: `↵` abre, `⌘↵` abre al lado, `←` vuelve, `es
 - Un programa que diga su estado con OSC 7501 (Claude Code desde la 2.1.295) lo muestra también tecleado a mano, en
   bash y **dentro de `ssh`**: trabaja, te necesita, terminó o falló. Si no lo emite, con Codex solo se sabe que pide
   atención, y con Grok, que pita.
-- Grok aparece en ⌘J como los demás; fi no lo instala ni toca su configuración.
+- Grok sale en ⌘J de fábrica. Si tu `~/.fi/config.json` define `agentes`, solo salen esos: añádelo ahí. fi no lo instala ni toca
+  su configuración.
 - ⇧↵ baja de línea sin enviar. ⌘V con una imagen y soltar archivos llegan a la CLI.
+- Pegar varias líneas en Claude, Codex o zsh no pregunta: las reciben como texto. fi avisa si el programa no distingue un
+  pegado, porque cada línea sería una orden, y siempre que traiga caracteres invisibles.
+- ⌘W no pregunta en un prompt vacío. Con algo escrito o corriendo, sí.
 
 ### Seguir un Claude desde el móvil
 
