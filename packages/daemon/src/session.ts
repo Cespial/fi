@@ -84,6 +84,7 @@ const ENTRE_DIBUJOS_MS = 30
 /** Lo que se espera a ver escrito lo pegado; y a verlo borrado. */
 const PLAZO_ECO_MS = 2_000
 const PLAZO_BORRAR_MS = 600
+const REPOSO_ANTES_DE_ENTER_MS = 100
 /** Cada cuánto se busca en la pantalla un menú que nadie anuncia, mientras cambie. */
 const ENTRE_MIRADAS_MS = 200
 /** Con el Mac cargado, `ps` puede no contestar a tiempo, y un menú quieto no vuelve a cambiar la pantalla: se insiste, cada vez menos. */
@@ -435,6 +436,8 @@ export class Session {
     this.#pty.write(comoPegado(texto))
     if (await this.#hasta(seVe, PLAZO_ECO_MS, sigueIgual)) {
       const sigue = (await this.#quienLeeYa()) === agente
+      // Tiempo para que asome lo que haya provocado el propio texto: un permiso tomaría el Enter por un «sí».
+      await new Promise((resolve) => setTimeout(resolve, REPOSO_ANTES_DE_ENTER_MS))
       await this.#dibujar()
       if (sigue && sigueIgual() && seVe()) {
         this.#pty.write('\r')

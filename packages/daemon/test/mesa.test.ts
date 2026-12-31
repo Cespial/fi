@@ -365,7 +365,7 @@ sysread STDIN, my $b, 65536; print 'espera'; sleep $ARGV[0];
 print "\\e[H\\e[2J ¿Ejecutar?\\r\\n ❯ 1. Sí\\r\\n\\e[?25l\\e]7501;state=blocked:kind=permission\\e\\\\";
 sysread STDIN, my $c, 65536; open my $o, '>', "$ENV{HOME}/tomado"; print $o $c; close $o; sleep 60;
 `)
-    for (const demora of [0, 0.005, 0.01, 0.015]) {
+    for (const demora of [0, 0.01, 0.03, 0.06]) {
       rmSync(join(casa, 'tomado'), { force: true })
       abrir(`bin/claude ${demora}`)
       await hasta({ responde: true })
